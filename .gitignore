@@ -1,0 +1,10 @@
+/build/
+/.gradle/
+/视频制作/
+/开发提示词.md
+/视频制作交接.md
+.idea/
+.vscode/
+*.log
+*.hprof
+*.class

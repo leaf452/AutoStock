@@ -1,0 +1,6 @@
+{
+  "required": true, "package": "com.yg.autostock.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["InteractionMixin", "SyncMixin", "ToolSwitchMixin"],
+  "injectors": {"defaultRequire": 1}
+}

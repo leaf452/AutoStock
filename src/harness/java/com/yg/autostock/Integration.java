@@ -1,0 +1,1105 @@
+package com.yg.autostock;
+
+import java.util.*;
+import java.util.concurrent.*;
+import java.nio.file.*;
+import java.util.function.Consumer;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.*;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.*;
+import net.minecraft.world.item.*;
+import net.minecraft.world.level.*;
+import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.component.ItemContainerContents;
+import static com.yg.autostock.Warehouse.*;
+
+public final class Integration implements ClientModInitializer {
+    final String suite=System.getProperty("autostock.check","");
+    static final List<Item> row=List.of(Items.GOLD_BLOCK,Items.GLASS,Items.SAND,Items.PAPER,Items.BOOK,Items.BRICK,
+        Items.CLAY,Items.REDSTONE,Items.HONEY_BLOCK,Items.SLIME_BLOCK,Items.TORCH,Items.RAIL,Items.OBSERVER,
+        Items.PISTON,Items.DROPPER,Items.DISPENSER,Items.STICK,Items.GOLD_INGOT,Items.EMERALD,Items.OAK_LOG);
+    boolean gates() {return suite.startsWith("gates");}
+    boolean high() {return suite.startsWith("high");}
+    boolean grounded() {return suite.equals("high-ground");}
+    boolean recess() {return suite.equals("high-recess");}
+    double nearestWall=10;
+    int elevation() {return grounded()?5:suite.equals("high-ledge")?6:7;}
+    boolean leftFloor;
+    boolean forceBatch() {return suite.equals("batch-force");}
+    boolean forceSpare() {return suite.equals("gates-force");}
+    boolean reuse() {return suite.equals("gates-reuse");}
+    boolean fullStash() {return suite.equals("surplus-full");}
+    final Map<String,Integer> extraItems=new LinkedHashMap<>();
+    int maxParked;
+    boolean forced;
+    int recoveryTicks;
+    boolean meal() {return suite.startsWith("meal");}
+    boolean mealOrder() {return suite.equals("meal-order");}
+    boolean forceGrid() {return suite.equals("gates-grid");}
+    boolean interruptedGrid;
+    final List<Item> elevated=List.of(Items.FURNACE,Items.CARROT,Items.REDSTONE,Items.GOLD_BLOCK,Items.GLASS);
+    int airborneOpens;
+    final Set<String> highMenus=new HashSet<>();
+    Area highRow() {return new Area(Mode.NORMAL,new P(2,Y+elevation(),-1),new P(6,Y+elevation(),-1));}
+    boolean batches() {return suite.startsWith("batch");}
+    boolean tight() {return suite.equals("batch-tight");}
+    boolean chain() {return suite.equals("batch-chain");}
+    int plankCount() {return tight()?512:1920;}
+    int boxes() {return fullStash() || batches() && !tight() && !chain()?2:1;}
+    boolean routes() {return suite.startsWith("routes");}
+    boolean pure() {return suite.startsWith("routes-pure");}
+    boolean skipFurnace() {return suite.equals("routes-pure-skip");}
+    boolean pickupCase() {return suite.startsWith("pickup");}
+    boolean colors() {return suite.equals("scanmarks");}
+    boolean extended() {return !suite.equals("basic") && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash();}
+    Walk sprintRoute;
+    int yawChanges,sprinting,leg;
+    float lastYaw;
+    volatile boolean refilled;
+    final Map<String,List<Integer>> trips=new LinkedHashMap<>();
+    final Set<Integer> tables=new LinkedHashSet<>();
+    Fulfill.Stage previousStage;
+    int shifts;
+    boolean confirming;
+    String lastCraft="",serverCraft="";
+    String describe(net.minecraft.world.entity.player.Player player) {
+        if (!(player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu m)) return "";
+        List<String> stacks=new ArrayList<>();
+        for(int i=0;i<m.slots.size();i++) if(m.getSlot(i).hasItem()) stacks.add(i+"="+m.getSlot(i).getItem());
+        return "cursor="+m.getCarried()+" "+stacks;
+    }
+    boolean mixed() {return suite.equals("mixed") || suite.equals("release");}
+    boolean release() {return suite.equals("release");}
+    final Path log=Path.of("check-"+suite+".txt");
+    static final int Y=85;
+    static P p(int x,int z) {return new P(x,Y,z);}
+    static final P source=p(0,2),box=p(10,2),full=p(13,2),storage=p(15,2),
+            craft=p(2,-2),cutter=p(8,-2),bulk=p(4,2),stone=p(6,2);
+    final P note=p(pickupCase()?7:11,2);
+    int pickupTime,travelTicks,forwardTicks;
+    double beforeDistance;
+    boolean walkedBeforeDrop,foundHidden,movedDrop;
+    ItemEntity movingBox;
+    ItemStack actualBox;
+    net.minecraft.world.phys.Vec3 prior;
+    int stage,tick,total;
+    volatile int pulses;
+    int pulse;
+    volatile boolean initialized;
+    boolean done;
+    String last="";
+    Minecraft mc;
+    CompletableFuture<Void> serverTask;
+    final Set<String> pauses=new LinkedHashSet<>();
+    private void record(String msg) {
+        try {Files.writeString(log,total+"  "+msg+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);}
+        catch(Exception e){throw new RuntimeException(e);}
+        System.out.println("[STOCK-CHECK] "+msg);
+    }
+    private void require(boolean condition,String message) {
+        if (!condition) throw new AssertionError(message);
+        record("PASS "+message);
+    }
+    @Override public void onInitializeClient() {
+        if (suite.isEmpty()) return;
+        Data.text(log.toAbsolutePath(),"26.3 Fabric isolated check · "+suite+"\n");
+        ClientTickEvents.END_CLIENT_TICK.register(this::loop);
+    }
+    void next() {stage++;tick=0;}
+    void runServer(Consumer<ServerLevel> action) {
+        var s=mc.getSingleplayerServer();
+        serverTask=CompletableFuture.runAsync(()->action.accept(s.overworld()),s);
+    }
+    static Container at(ServerLevel w,P pos) {return (Container)w.getBlockEntity(pos.pos());}
+    static void set(ServerLevel w,P pos,Block b) {w.setBlockAndUpdate(pos.pos(),b.defaultBlockState());}
+    static void fill(ServerLevel w,P pos,Item item,int n) {
+        var c=at(w,pos);c.clearContent();
+        for (int i=0;n>0;i++) {int count=Math.min(n,item.getDefaultMaxStackSize());c.setItem(i,new ItemStack(item,count));n-=count;}
+        c.setChanged();
+    }
+    void fixture(ServerLevel w) {
+        var pl=w.getServer().getPlayerList().getPlayers().getFirst();
+        for(int x=-4;x<=21;x++)for(int z=-5;z<=5;z++) set(w,new P(x,Y-1,z),Blocks.SMOOTH_STONE);
+        set(w,source,Blocks.BARREL); fill(w,source,Items.COBBLESTONE,120);
+        if (high()) for (int i=0;i<elevated.size();i++) {
+            P p=new P(i+2,Y+elevation(),-1);
+            for (int j=0;j<elevation();j++) {
+                if (recess()) set(w,new P(i+2,Y+j,j==0?-1:-2),Blocks.SMOOTH_STONE);
+                else set(w,new P(i+2,Y+j,-1),elevation()==7?Blocks.CHEST:Blocks.SMOOTH_STONE);
+            }
+            set(w,p,Blocks.CHEST);fill(w,p,elevated.get(i),i+1);
+        }
+        if (extended()) {
+            var stacks=new ArrayList<ItemStack>();
+            for (int i=0;i<27;i++) stacks.add(new ItemStack(Items.COBBLESTONE,64));
+            ItemStack unit=new ItemStack(Items.SHULKER_BOX);
+            unit.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(stacks));
+            at(w,source).clearContent();at(w,source).setItem(8,unit);
+            for (int i=0;i<row.size();i++) {
+                P loc=new P(i,Y+4,-3);
+                set(w,loc,Blocks.SHULKER_BOX);fill(w,loc,row.get(i),i+3);
+            }
+        }
+        set(w,box,Blocks.SHULKER_BOX); set(w,note,Blocks.NOTE_BLOCK);
+        if (pickupCase()) {
+            var old=new ItemEntity(w,15.5,Y,4.5,new ItemStack(Items.SHULKER_BOX));
+            old.setDeltaMovement(0,0,0);old.setPickUpDelay(6000);w.addFreshEntity(old);
+        }
+        set(w,full,Blocks.BARREL);fill(w,full,Items.DIRT,1728);
+        set(w,storage,Blocks.BARREL);set(w,craft,Blocks.CRAFTING_TABLE);set(w,cutter,Blocks.STONECUTTER);
+        if (forceSpare()) at(w,storage).setItem(8,new ItemStack(Items.OAK_PLANKS,41));
+        set(w,bulk,Blocks.SHULKER_BOX);fill(w,bulk,Items.IRON_BLOCK,64);
+        set(w,stone,Blocks.BARREL);fill(w,stone,Items.STONE,42);
+        if (colors()) {
+            set(w,p(8,2),Blocks.BARREL);fill(w,p(8,2),Items.GOLD_INGOT,20);
+            at(w,p(8,2)).setItem(1,new ItemStack(Items.EMERALD));
+        }
+        if (routes()) {
+            if (pure()) {
+                fill(w,source,Items.COBBLESTONE,5);
+                set(w,p(9,2),Blocks.BARREL);fill(w,p(9,2),Items.BLACKSTONE,skipFurnace()?3:8);
+                set(w,p(2,2),Blocks.BARREL);fill(w,p(2,2),Items.COBBLED_DEEPSLATE,64);
+            }
+            set(w,p(1,2),Blocks.BARREL);fill(w,p(1,2),Catalog.stack("minecraft:white_wool_slab").getItem(),10);
+            set(w,p(3,2),Blocks.BARREL);fill(w,p(3,2),Catalog.stack("minecraft:red_dye").getItem(),10);
+            set(w,p(5,2),Blocks.BARREL);fill(w,p(5,2),Catalog.stack("minecraft:light_blue_wool").getItem(),12);
+            set(w,p(7,2),Blocks.BARREL);fill(w,p(7,2),Items.STONE_STAIRS,1);
+            set(w,p(8,2),Blocks.BARREL);fill(w,p(8,2),Catalog.stack("minecraft:red_wool").getItem(),30);
+        }
+        if (gates()) {
+            set(w,p(1,2),Blocks.BARREL);fill(w,p(1,2),Items.BIRCH_LOG,32);
+            set(w,p(3,2),Blocks.BARREL);fill(w,p(3,2),Items.STICK,716);
+            set(w,p(5,2),Blocks.BARREL);fill(w,p(5,2),Items.OAK_LOG,58);
+            set(w,p(7,2),Blocks.BARREL);
+        }
+        pl.getInventory().clearContent();pl.getInventory().setItem(9,new ItemStack(Items.COBBLESTONE,12));
+        if (batches()) {
+            set(w,p(1,2),Blocks.BARREL);fill(w,p(1,2),Items.OAK_LOG,chain()?192:plankCount()/4+(forceBatch()?10:0));
+            if (tight() || chain()) for(int i=0;i<(chain()?28:32);i++) if (i!=9) pl.getInventory().setItem(i,new ItemStack(Items.DIRT,2+i));
+        }
+        if (gates()) pl.getInventory().setItem(10,new ItemStack(Items.BIRCH_LOG,3));
+        if (fullStash()) {
+            List<Item> contents=new ArrayList<>(row);
+            for (String color:Choices.COLORS.subList(0,7)) contents.add(Catalog.stack(Choices.color(color,"wool")).getItem());
+            for (int i=0;i<contents.size();i++) {
+                pl.getInventory().setItem(i==9?27:i,new ItemStack(contents.get(i),64));
+                extraItems.put(Catalog.id(contents.get(i)),64);
+            }
+        }
+        if (release()) for(int i=0;i<9;i++) pl.getInventory().setItem(i,new ItemStack(Items.DIRT,2+i));
+        if (meal()) {
+            set(w,p(3,2),Blocks.BARREL);fill(w,p(3,2),Items.COOKED_BEEF,20);
+            at(w,p(3,2)).setItem(1,new ItemStack(Items.DIRT,4));
+            for(int i=0;i<9;i++) pl.getInventory().setItem(i,new ItemStack(Items.DIRT,2+i));
+            pl.getFoodData().setSaturation(0);pl.getFoodData().setFoodLevel(mealOrder()?20:6);
+        }
+        if (grounded()) pl.connection.teleport(2.1,Y,1.9,0f,0f);
+        else if (recess()) pl.connection.teleport(2.5,Y,4.5,0f,0f);
+        else pl.connection.teleport(0.5,Y,0.5,0f,0f);
+        pl.setGameMode(GameType.SURVIVAL);
+        pl.inventoryMenu.broadcastChanges();
+        initialized=true;
+    }
+    void machine(ServerLevel w) {
+        var srv=describe(w.getServer().getPlayerList().getPlayers().getFirst());
+        if(!srv.equals(serverCraft)) {record("SERVER "+srv);serverCraft=srv;}
+        if (gates() && !refilled) {
+            var pl=w.getServer().getPlayerList().getPlayers().getFirst();
+            if (pl.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu menu && menu.getSlot(1).getItem().isEmpty()) {
+                var inv=pl.getInventory();
+                if (inv.countItem(Items.BIRCH_PLANKS)!=128) return;
+                for (int i=0;i<36;i++) if (inv.getItem(i).is(Items.BIRCH_PLANKS) && inv.getItem(i).getCount()==64) {
+                    int to=i==30?31:30;
+                    if (!inv.getItem(to).isEmpty()) continue;
+                    inv.setItem(to,inv.removeItemNoUpdate(i));
+                    for (int j=0;j<36;j++) if (inv.getItem(j).is(Items.BIRCH_LOG)) {
+                        menu.getSlot(1).set(inv.removeItemNoUpdate(j));break;
+                    }
+                    menu.broadcastFullState();
+                    refilled=true;
+                    record("server shifted output and refilled "+describe(pl));
+                    break;
+                }
+            }
+        }
+        int current=w.getBlockState(note.pos()).getValue(NoteBlock.NOTE);
+        if (pickupCase() && (current!=pulse || pulses>0)) {
+            var player=w.getServer().getPlayerList().getPlayers().getFirst();
+            if (current!=pulse) {
+                pulse=current;pulses++;
+                beforeDistance=Math.sqrt(box.dist(player.position()));
+                record("pulse at "+player.position()+" distance "+beforeDistance);
+            }
+            if (++pickupTime<32) {
+                if (Math.sqrt(box.dist(player.position()))<beforeDistance-1.6) walkedBeforeDrop=true;
+                return;
+            }
+            if (movingBox==null) {
+                var c=at(w,box);
+                var stacks=new ArrayList<ItemStack>();
+                for(int i=0;i<27;i++) stacks.add(c.getItem(i).copy());
+                actualBox=new ItemStack(Items.SHULKER_BOX);
+                actualBox.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(stacks));
+                c.clearContent();w.removeBlock(box.pos(),false);
+                set(w,box,Blocks.SHULKER_BOX);
+                boolean top=suite.contains("top");
+                movingBox=top?new ItemEntity(w,10.5,Y+1.05,2.5,actualBox.copy()):
+                        new ItemEntity(w,13.4,Y+.1,.5,new ItemStack(Items.SHULKER_BOX));
+                movingBox.setDeltaMovement(0,0,0);movingBox.setPickUpDelay(top?5:6000);w.addFreshEntity(movingBox);
+                record("delayed spawn "+movingBox.position()+" player "+player.position());
+            }
+            if (!suite.contains("top") && !foundHidden && player.distanceToSqr(movingBox)<2.5) {
+                if (!movedDrop) {
+                    movedDrop=true;movingBox.teleportTo(6.5,Y+.2,-2.5);
+                    record("hidden drop followed, moved to "+movingBox.position());
+                } else {
+                    foundHidden=true;
+                    movingBox.setItem(actualBox.copy());movingBox.setPickUpDelay(4);
+                    record("reached moving item before contents visible "+player.position());
+                }
+            }
+            return;
+        }
+        if (current==pulse) return;
+        pulse=current;pulses++;
+        var c=at(w,box);if (c==null) return;
+        List<ItemStack> stacks=new ArrayList<>();
+        for (int i=0;i<27;i++) stacks.add(c.getItem(i).copy());
+        ItemStack output=new ItemStack(Items.SHULKER_BOX);
+        output.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(stacks));
+        c.clearContent();w.removeBlock(box.pos(),false);
+        ItemEntity drop=new ItemEntity(w,10.5,Y+0.22,0.5,output);
+        drop.setDeltaMovement(0,0,0);drop.setPickUpDelay(5);w.addFreshEntity(drop);
+        set(w,box,Blocks.SHULKER_BOX);
+    }
+    void setup() {
+        if (pickupCase()) {
+            var settings=baritone.api.BaritoneAPI.getSettings();
+            settings.freeLook.value=false;
+            settings.allowSprint.value=false;
+            settings.remainWithExistingLookDirection.value=true;
+            settings.smoothLook.value=true;
+        }
+        var db=AutoStock.db;
+        var wh=db.world.depot;
+        db.cfg.noCraft.clear();
+        db.cfg.choices.clear();
+        db.settings();
+        if (high()) wh.register(highRow());
+        wh.register(new Area(Mode.NORMAL,storage,source));
+        wh.register(new Area(Mode.NORMAL,stone,source));
+        if (extended()) wh.register(new Area(Mode.BULK,new P(0,Y+4,-3),new P(row.size()-1,Y+4,-3)));
+        wh.register(new Area(Mode.STORE,storage,full));
+        wh.register(new Machine(box,note));
+        AutoStock.register(Mode.TABLE);
+        mc.hitResult=new net.minecraft.world.phys.BlockHitResult(craft.center(),net.minecraft.core.Direction.UP,craft.pos(),false);
+        require(AutoStock.select(false) && wh.tables.contains(craft),"right click records table");
+        wh.cutters.add(cutter);db.save();
+        AutoStock.ensureCatalog();
+        record("catalog items="+Catalog.items.size()+" recipes="+AutoStock.recipes().recipes.size());
+        require(AutoStock.recipes().recipes.containsKey("minecraft:furnace"),"recipe book furnace");
+        require(AutoStock.recipes().recipes.get("minecraft:stone_stairs").stream().anyMatch(r->r.tool()==Planner.Tool.CUTTER),"stonecutting list");
+        require(Arrays.stream(mc.options.keyMappings).filter(k->k.getName().startsWith("key.autostock.")).toList()
+                .equals(List.of(AutoStock.home)),"only main screen mapping");
+        if (suite.equals("catalog")) {
+            var ids=Choices.list(AutoStock.recipes().recipes).keySet();
+            AutoStock.recipes().recipes.forEach((id,recipes)->{
+                if (!ids.contains(id)) return;
+                record("SOURCE "+id+" "+recipes.stream().map(r->r.tool()+" "+r.slots().stream().filter(a->!a.isEmpty()).distinct().toList()).distinct().toList().toString());
+            });
+        }
+    }
+    void shot(String name) {
+        Screenshot.grab(mc.gameDirectory,name+".png",mc.gameRenderer.mainRenderTarget(),1,c->{});
+    }
+    void clickButton(Page page,String text) {
+        var button=page.children().stream().filter(c->c instanceof net.minecraft.client.gui.components.Button b &&
+                b.getMessage().getString().contains(text) && b.active).map(c->(net.minecraft.client.gui.components.Button)c)
+                .findFirst().orElseThrow(()->new AssertionError("No active button "+text+" in "+page.getTitle().getString()));
+        require(page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(button.getX()+4,button.getY()+5,
+                new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0)),false),
+                "click "+text);
+        require(page.warning.isEmpty(),page.warning);
+    }
+    void stockSort(Stockroom shelf) {
+        var cfg=AutoStock.db.cfg;
+        var old=cfg.stockSort;
+        for (var sort:List.of(Stockroom.Sort.CREATIVE,Stockroom.Sort.ID,Stockroom.Sort.COUNT,old)) {
+            if (cfg.stockSort!=sort) clickButton(shelf,sort.title);
+            require(new Data(AutoStock.db.base).cfg.stockSort==sort,"sort saved "+sort);
+            var ids=shelf.entries.stream().map(Shelf::item).toList();
+            require(ids.size()>=3,"shelves for sorting");
+            if (sort==Stockroom.Sort.ID) require(ids.equals(ids.stream().sorted().toList()),"id order");
+            if (sort==Stockroom.Sort.COUNT) {
+                var amounts=shelf.entries.stream().map(Shelf::quantity).toList();
+                require(amounts.equals(amounts.stream().sorted(Comparator.reverseOrder()).toList()),"count order");
+            }
+            if (sort==Stockroom.Sort.CREATIVE) {
+                var expected=net.minecraft.world.item.CreativeModeTabs.searchTab().getDisplayItems().stream()
+                        .map(Catalog::id).distinct().filter(ids::contains).toList();
+                require(ids.equals(expected),"creative order "+ids+" vs "+expected);
+            }
+            var list=new Records(shelf,false);mc.gui.setScreen(list);
+            var rows=list.list.subList(list.list.size()-ids.size(),list.list.size());
+            for (int i=0;i<ids.size();i++) require(rows.get(i).title().startsWith(Catalog.label(ids.get(i))),"registration order");
+            mc.gui.setScreen(shelf);
+            record("SORT "+sort+" "+ids);
+        }
+    }
+    void openRoute(ChoicePage page,String query) {
+        page.search.setValue(query);
+        require(page.results.size()==1,"one result for "+query+" got "+page.results.stream().map(e->e.id).toList());
+        page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+45,page.y+ChoicePage.TOP+6,
+                new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0)),false);
+        require(mc.gui.screen() instanceof RoutePage,"open route "+query);
+    }
+    void checkCategories(ChoicePage page) {
+        var initial=page.results;
+        require(initial.equals(initial.stream().sorted(Choices.ORDER).toList()),"stable category order");
+        var cfg=AutoStock.db.cfg.choices;
+        var saved=new HashMap<>(cfg);
+        var last=initial.getLast();
+        last.choose(cfg,new Rules.Preference(last.preferred));
+        page.search.setValue("oak");
+        page.search.setValue("");
+        require(page.results.equals(initial),"editing preference does not reorder rows");
+        cfg.clear();cfg.putAll(saved);
+        for (var cat:List.of(Choices.Category.DYES,Choices.Category.WORK,Choices.Category.WOOD,Choices.Category.STONE,
+                Choices.Category.METAL,Choices.Category.OTHER,Choices.Category.COLORS_16,Choices.Category.ALL)) {
+            var tab=page.children().stream().filter(c->c instanceof net.minecraft.client.gui.components.Button button &&
+                    button.getMessage().getString().equals(cat.title)).map(c->(net.minecraft.client.gui.components.Button)c)
+                    .findFirst().orElseThrow();
+            page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(tab.getX()+3,tab.getY()+5,
+                    new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+            var expected=initial.stream().filter(e->cat==Choices.Category.ALL || e.category()==cat).toList();
+            require(!expected.isEmpty() && page.results.equals(expected),"category "+cat.title+" "+page.results.size());
+            record(cat.title+" "+page.results.stream().map(e->e.id.replace("minecraft:","")).toList());
+        }
+        for (String term:List.of("收纳袋","潜影盒","潜隐盒","minecraft:blue_bundle","minecraft:green_shulker_box")) {
+            page.search.setValue(term);
+            require(page.results.size()==1 && page.results.getFirst().grouped() && page.results.getFirst().options.size()==17,
+                    "single 16-colour result for "+term);
+        }
+    }
+    void openContainerChoices(ChoicePage page,String term) {
+        page.search.setValue(term);
+        page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+50,page.y+ChoicePage.TOP+5,
+                new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+        require(mc.gui.screen() instanceof RoutePage,"opened "+term);
+    }
+    net.minecraft.client.input.MouseButtonEvent event(int x,int y) {
+        return new net.minecraft.client.input.MouseButtonEvent(x,y,new net.minecraft.client.input.MouseButtonInfo(
+                com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0));
+    }
+    void move(RoutePage page,String option,int target) {
+        int index=page.order.indexOf(option);
+        require(index>=0,"found "+option);
+        var s=page.scroll;
+        s.offset=Math.clamp(index,0,s.max);
+        int x=page.x+16;
+        int y=page.y+page.top+(index-s.offset)*RoutePage.ROW+10;
+        require(page.mouseClicked(event(x,y),false),"press drag handle");
+        while (target<s.offset || target>=s.offset+s.visible) {
+            int old=s.offset;
+            int edge=target<s.offset?s.y:s.y+s.h-1;
+            page.mouseDragged(event(x,edge),0,edge-y);
+            for (int i=0;i<3;i++) page.tick();
+            require(old!=s.offset,"drag autoscroll");
+        }
+        int end=page.y+page.top+(target-s.offset)*RoutePage.ROW+10;
+        page.mouseDragged(event(x,end),0,end-y);
+        require(page.mouseReleased(event(x,end)) && page.warning.isEmpty(),"release "+option+" "+page.warning);
+        require(page.order.get(target).equals(option),"priority "+target+" "+option);
+    }
+    void toggleRoute(RoutePage page,String option) {
+        int index=page.order.indexOf(option);
+        page.scroll.offset=Math.clamp(index,0,page.scroll.max);
+        boolean was=page.blocked.contains(option);
+        var click=event(page.x+page.w-44,page.y+page.top+(index-page.scroll.offset)*RoutePage.ROW+11);
+        page.mouseClicked(click,false);page.mouseReleased(click);
+        require(was!=page.blocked.contains(option) && page.warning.isEmpty(),"toggle "+option);
+    }
+    void pickBlack(RoutePage colors) {
+        var group=colors.entry;
+        move(colors,Choices.color("black",group.family),0);
+        colors.onClose();
+        var saved=new Data(AutoStock.db.base).cfg.choices;
+        require(mc.gui.screen() instanceof ChoicePage && group.shared(saved).item().equals(
+                Choices.color("black",group.family)),"black base persisted "+group.family);
+        group.reset(AutoStock.db.cfg.choices);AutoStock.db.settings();
+    }
+    void task() {
+        if (grounded() && mc.player.getY()>Y+.15) leftFloor=true;
+        if (recess() && mc.player.getY()>Y+.15 && mc.player.getX()>1.65 && mc.player.getX()<7.35) {
+            nearestWall=Math.min(nearestWall,mc.player.getZ());
+            if (nearestWall<=.28) throw new AssertionError("jump advanced into recessed wall "+nearestWall+" at "+mc.player.position());
+        }
+        if (high() && !mc.player.onGround() && !AutoStock.task.position().isEmpty() &&
+                highMenus.add(AutoStock.task.position())) airborneOpens++;
+        if (pickupCase()) {
+            var pos=mc.player.position();
+            if (AutoStock.task.walk.active() && prior!=null && pos.subtract(prior).horizontalDistanceSqr()>.01) {
+                var movement=pos.subtract(prior).multiply(1,0,1).normalize();
+                var facing=mc.player.getLookAngle().multiply(1,0,1).normalize();
+                ++travelTicks;
+                if (movement.dot(facing)>.6) ++forwardTicks;
+                else if (movement.dot(facing)<-.2) record("backwards "+movement+" facing "+facing);
+            }
+            prior=pos;
+        }
+        String live=describe(mc.player);
+        if(!live.equals(lastCraft)) {record("CLIENT "+live);lastCraft=live;}
+        var t=AutoStock.task;
+        String info=t.info()+" "+(t.paused?t.reason:"");
+        if (!last.equals(info)) {record(info+" @"+mc.player.blockPosition());last=info;}
+        if (t.paused && t instanceof Fulfill f) {
+            for(int i=0;i<36;i++) {
+                var now=f.cargo.inv.getItem(i);
+                if (!ItemStack.matches(f.cargo.expected[i],now))
+                    record("slot "+i+" expected "+f.cargo.expected[i]+" got "+now);
+            }
+            record("selected="+f.cargo.inv.getSelectedSlot()+" cursor="+mc.player.containerMenu.getCarried());
+        }
+        if (t.paused) throw new AssertionError(t.reason);
+        if (t instanceof Fulfill f && !t.finished) {
+            String phase=f.stage.name();
+            if (forceGrid() && !interruptedGrid && f.stage==Fulfill.Stage.CRAFT && f.menu!=null &&
+                    f.menu.getSlot(1).getItem().is(Items.STICK) && f.menu.getSlot(2).getItem().is(Items.BIRCH_PLANKS)) {
+                interruptedGrid=true;f.pause("grid populated");
+                f.forceResume();
+                require(mc.player.containerMenu==mc.player.inventoryMenu && !f.paused,"force with ingredients on table");
+                return;
+            }
+            if (fullStash()) {
+                maxParked=Math.max(maxParked,f.surplus.stacks());
+                if (f.stage==Fulfill.Stage.TAKE && maxParked<27) throw new AssertionError("continued before full surplus cycle");
+                if (f.stage==Fulfill.Stage.TAKE && f.order.boxes.isEmpty()) throw new AssertionError("surplus flush delayed");
+            }
+            if (f.stage==Fulfill.Stage.TAKE && previousStage!=f.stage) {
+                trips.computeIfAbsent(f.product,k->new ArrayList<>()).add(f.amount);
+                record("trip "+f.product+" x"+f.amount+" withdrawals "+f.take);
+            }
+            previousStage=f.stage;
+            if (f.stage==Fulfill.Stage.CRAFT && f.menu instanceof net.minecraft.world.inventory.CraftingMenu)
+                tables.add(f.menu.containerId);
+            if (!confirming && f.workshop.confirming()) shifts++;
+            confirming=f.workshop.confirming();
+            if (f.stage==Fulfill.Stage.CRAFT && f.workshop.confirming() && f.menu!=null &&
+                    f.menu.getCarried().isEmpty() && pauses.add("confirmation")) {
+                t.pause("integration after Shift"); t.resume();
+                record("PASS pause during confirmation");
+            }
+            if (EnumSet.of(Fulfill.Stage.TAKE,Fulfill.Stage.PICKUP,Fulfill.Stage.STORE,Fulfill.Stage.VERIFY).contains(f.stage)
+                    && pauses.add(phase)) {
+                t.pause("integration "+phase);
+                t.resume();
+            }
+        }
+    }
+    boolean recover(Fulfill f) {
+        if (forced || !forceBatch() && !forceSpare()) return false;
+        if (recoveryTicks==0) {
+            if (f.stage!=Fulfill.Stage.PLAN ||
+                    (forceBatch()?f.order.boxes.size()!=1:f.order.staged.getOrDefault("minecraft:oak_planks",0)!=2))
+                return false;
+            f.pause("integration changed inventory");
+            if (forceSpare()) require(f.order.boxed.getOrDefault("minecraft:birch_fence_gate",0)==64 &&
+                    f.cargo.loose().getOrDefault("minecraft:oak_planks",0)==0,"surplus stored separately from boxed items");
+            stage=45;
+            runServer(w->{
+                var pl=w.getServer().getPlayerList().getPlayers().getFirst();
+                var inv=pl.getInventory();
+                if (forceBatch()) {
+                    for (int i=0;i<36;i++) if (inv.getItem(i).is(Items.OAK_PLANKS)) {
+                        inv.removeItem(i,40);break;
+                    }
+                } else require(at(w,storage).getItem(0).getCount()==2 && at(w,storage).getItem(8).getCount()==41,
+                        "spare stack did not merge with existing storage");
+                inv.setItem(24,inv.removeItemNoUpdate(9));
+                inv.setItem(9,new ItemStack(Items.DIRT,7));pl.inventoryMenu.broadcastFullState();
+            });
+            recoveryTicks=1;return true;
+        }
+        if (serverTask!=null || ++recoveryTicks<10) return true;
+        if (recoveryTicks==10) {
+            boolean refused=false;
+            try {f.resume();} catch (IllegalStateException ex) {refused=true;}
+            require(refused && f.paused,"normal resume rejects changed inventory");
+            mc.gui.setScreen(new Dashboard());return true;
+        }
+        if (recoveryTicks==15) shot("force-continue");
+        if (recoveryTicks<18) return true;
+        var page=(Dashboard)mc.gui.screen();
+        page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+page.w-122,page.y+48,
+                new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+        require(!f.paused && mc.gui.screen()==null,"clicked force recovery");
+        forced=true;stage=7;return true;
+    }
+    void verify(ServerLevel w) {
+        var pl=w.getServer().getPlayerList().getPlayers().getFirst();
+        require(pl.getInventory().getItem(forced?24:9).getCount()==12,"player 12 preserved");
+        if (forceBatch() || forceSpare()) require(forced && pl.getInventory().getItem(9).getCount()==7,"new personal item kept");
+        if (forceSpare()) require(at(w,storage).getItem(8).getCount()==41,"existing spare stock untouched");
+        if (mealOrder()) {
+            require(at(w,p(3,2)).getItem(0).getCount()==18 && pl.getFoodData().getFoodLevel()>6,"refed while fulfilling");
+            for (int i=0;i<9;i++) require(ItemStack.matches(pl.getInventory().getItem(i),
+                    new ItemStack(Items.DIRT,2+i)),"meal restored "+i);
+        }
+        if (release()) for (int i=0;i<9;i++) require(ItemStack.matches(pl.getInventory().getItem(i),
+                new ItemStack(Items.DIRT,2+i)),"hotbar "+i+" unchanged");
+        if (batches()) {
+            require(at(w,p(1,2)).isEmpty(),"all requested logs consumed");
+            require(pl.getInventory().countItem(Items.OAK_PLANKS)==0,"all planks packed");
+            if (tight() || chain()) for(int i=0;i<(chain()?28:32);i++) if (i!=9) require(ItemStack.matches(pl.getInventory().getItem(i),
+                    new ItemStack(Items.DIRT,2+i)),"protected slot "+i);
+        } else if (routes()) {
+            if (pure()) {
+                require(at(w,source).getItem(0).getCount()==5,"five cobblestone untouched");
+                require(at(w,p(9,2)).getItem(0).getCount()==(skipFurnace()?3:0),"blackstone used only as a full recipe");
+                require(at(w,p(2,2)).getItem(0).getCount()==64,"blocked full stack untouched");
+            }
+            require(at(w,p(1,2)).getItem(0).getCount()==5 && at(w,p(3,2)).getItem(0).getCount()==5,"five white slabs dyed");
+            require(at(w,p(8,2)).getItem(0).getCount()==30,"spared red wool");
+            require(at(w,p(5,2)).getItem(0).getCount()==10,"crafted carpet with two matching wool");
+            require(at(w,p(7,2)).isEmpty() && at(w,stone).getItem(0).getCount()==42,"stock only forbids cutting");
+            require(at(w,bulk).getItem(0).getCount()==64,"no iron used for banned intermediate ingots");
+        } else if (gates()) {
+            require(refilled,"auto-refill fixture executed");
+            require(pl.getInventory().countItem(Items.BIRCH_LOG)==3,"personal birch logs preserved");
+            require(at(w,p(1,2)).isEmpty() && at(w,p(3,2)).isEmpty() && at(w,p(5,2)).isEmpty(),"32 birch, 58 oak and 716 sticks taken");
+        }
+        else if (!extended()) require(at(w,source).getItem(0).getCount()+at(w,source).getItem(1).getCount()==45,"120 - 75 remaining");
+        else {
+            var unit=at(w,source).getItem(8);
+            require(Catalog.box(unit),"loan returned to original slot 9");
+            require(Slots.counts(Slots.contents(unit)).equals(Map.of("minecraft:cobblestone",1653)),"1728 - 75 in box");
+        }
+        require(at(w,full).getItem(0).getCount()==64,"full storage skipped");
+        var stored=at(w,storage).getItem(0);
+        require(stored.getItem()==Items.SHULKER_BOX,"entire box in destination");
+        var actual=Slots.counts(stored.get(DataComponents.CONTAINER).nonEmptyItemCopyStream().toList());
+        if (fullStash()) {
+            require(maxParked==27 && actual.equals(extraItems),"27 full stacks packed before next product");
+            require(Slots.counts(Slots.contents(at(w,storage).getItem(1))).equals(Map.of("minecraft:cobblestone",75)),
+                    "completed pending product after full surplus flush");
+            require(pulses==2,"one signal per box");
+            return;
+        }
+        if (boxes()==2) require(Slots.counts(Slots.contents(at(w,storage).getItem(1))).equals(Map.of("minecraft:oak_planks",192)),
+                "second receipt contains exactly 192 planks");
+        var wanted=chain()?Map.of("minecraft:oak_fence_gate",192):batches()?Map.of("minecraft:oak_planks",Math.min(1728,plankCount())):
+                routes()?Map.of("minecraft:red_wool_slab",5,"minecraft:light_blue_carpet",3,"minecraft:stone_stairs",1):
+                reuse()?Map.of("minecraft:birch_fence_gate",64,"minecraft:oak_fence_gate",115,"minecraft:stick",4):
+                gates()?Map.of("minecraft:birch_fence_gate",64,"minecraft:oak_fence_gate",115,"minecraft:oak_planks",2):
+                mixed()?Map.of("minecraft:cobblestone",75,"minecraft:oak_fence_gate",2,"minecraft:stone_stairs",5):
+                Map.of("minecraft:cobblestone",75);
+        var expected=new HashMap<>(wanted);
+        if (pure() && !skipFurnace()) expected.put("minecraft:furnace",1);
+        require(actual.equals(expected),"server manifest = "+actual);
+        if (mixed()) require(at(w,stone).getItem(0).getCount()==37,"cutter consumed five stone");
+        require(pulses==boxes(),"one pulse per box");
+        if (pickupCase()) {
+            require(walkedBeforeDrop,"left note block and approached 3-block offset box before drop spawn");
+            if (!suite.contains("top")) require(foundHidden && movedDrop,"followed hidden contents across moving drop");
+            require(travelTicks>8 && forwardTicks>=travelTicks*.8,"facing direction of travel "+forwardTicks+"/"+travelTicks);
+            var settings=baritone.api.BaritoneAPI.getSettings();
+            require(!settings.freeLook.value && !settings.allowSprint.value && settings.remainWithExistingLookDirection.value && settings.smoothLook.value,
+                    "Baritone camera settings restored");
+        }
+    }
+    void loop(Minecraft app) {
+        mc=app;
+        if (done) return;
+        try {
+            tick++;total++;
+            if (meal() && initialized && mc.player!=null && tick%30==0)
+                record("food "+mc.player.getFoodData().getFoodLevel()+" hand "+mc.player.getMainHandItem()+" eating "+mc.player.isUsingItem());
+            if (serverTask!=null && serverTask.isDone()) {serverTask.join(); serverTask=null;}
+            if (total%200==0) record("stage "+stage+" tick "+tick+" screen "+mc.gui.screen());
+            if (total>4000) throw new AssertionError("timeout stage "+stage);
+            if (initialized && mc.getSingleplayerServer()!=null && ((stage>=4 && stage<11) || stage==46) && serverTask==null)
+                runServer(this::machine);
+            switch(stage) {
+                case 0 -> {
+                    if (mc.gui.screen() instanceof net.minecraft.client.gui.screens.AccessibilityOnboardingScreen intro) {
+                        mc.options.onboardingAccessibilityFinished();
+                        intro.onClose();
+                        if (mc.gui.screen()==intro) mc.gui.setScreen(new TitleScreen());
+                        return;
+                    }
+                    if (!mc.isGameLoadFinished() || !(mc.gui.screen() instanceof TitleScreen) || mc.gui.overlay()!=null) return;
+                    mc.options.pauseOnLostFocus=false;
+                    String name="StockCheck"+System.currentTimeMillis();
+                    var settings=new LevelSettings(name,GameType.SURVIVAL,
+                            new LevelSettings.DifficultySettings(meal()?Difficulty.NORMAL:Difficulty.PEACEFUL,false,false),true,WorldDataConfiguration.DEFAULT);
+                    record("creating "+name);next();
+                    mc.createWorldOpenFlows().createFreshLevel(name,settings,new WorldOptions(777L,false,false),
+                            WorldPresets::createTestWorldDimensions,mc.gui.screen());
+                }
+                case 1 -> {
+                    if (mc.player==null || mc.level==null || mc.gui.screen()!=null || mc.getSingleplayerServer()==null) return;
+                    runServer(this::fixture);next();
+                }
+                case 2 -> {
+                    if (!initialized || tick<40 || mc.player.getInventory().getItem(9).getCount()!=12) return;
+                    if (suite.equals("sprint")) {
+                        sprintRoute=new Walk(mc);
+                        var settings=baritone.api.BaritoneAPI.getSettings();
+                        settings.freeLook.value=false;settings.allowSprint.value=false;
+                        lastYaw=mc.player.getYRot();stage=40;tick=0;return;
+                    }
+                    setup();
+                    if (suite.equals("catalog")) {stage=11;tick=0;return;}
+                    mc.gui.setScreen(new Dashboard());next();
+                }
+                case 40 -> {
+                    if (tick>320) throw new AssertionError("sprint route timeout "+mc.player.position());
+                    var target=leg==0?p(20,0):p(0,0);
+                    if (mc.player.blockPosition().equals(target.pos())) {
+                        sprintRoute.stop();
+                        require(yawChanges>=1 && yawChanges<=2,"visible heading changes on leg "+leg+" = "+yawChanges);
+                        require(sprinting>25,"sprinting on leg "+leg+" for "+sprinting+" ticks");
+                        var cfg=baritone.api.BaritoneAPI.getSettings();
+                        require(!cfg.freeLook.value && !cfg.allowSprint.value,"settings restored between runs");
+                        if (++leg==2) {stage=11;tick=0;return;}
+                        yawChanges=0;sprinting=0;tick=0;return;
+                    }
+                    if (!sprintRoute.near(target,0)) throw new AssertionError("no path");
+                    float yaw=mc.player.getYRot();
+                    if (Math.abs(net.minecraft.util.Mth.wrapDegrees(yaw-lastYaw))>1) {yawChanges++;record("turn "+yaw);}
+                    lastYaw=yaw;
+                    if (mc.player.isSprinting()) sprinting++;
+                }
+                case 3 -> {
+                    if (meal() && tick==3) {
+                        AutoStock.register(Mode.FOOD);
+                        mc.hitResult=new net.minecraft.world.phys.BlockHitResult(p(3,2).center(),net.minecraft.core.Direction.UP,p(3,2).pos(),false);
+                        require(AutoStock.select(false) && AutoStock.db.world.depot.food.contains(p(3,2)),"food registration");
+                        mc.gui.setScreen(new Dashboard());
+                    }
+                    if (tick==12) shot("home");
+                    if (tick<20) return;
+                    clickButton((Dashboard)mc.gui.screen(),"下单");
+                    require(mc.gui.screen() instanceof ItemPage p && p.kind==ItemPage.Kind.CUSTOM,"order entry point");next();
+                }
+                case 4 -> {
+                    if (tick==5) {
+                        var pane=(ItemPage)mc.gui.screen();
+                        if (high()) {
+                            pane.search.setValue("rl");
+                            require(pane.filtered.getFirst().id().equals("minecraft:furnace"),"rl -> furnace");
+                            pane.search.setValue("ronglu");
+                            require(pane.filtered.getFirst().id().equals("minecraft:furnace"),"ronglu -> furnace");
+                            require(pane.pool.stream().noneMatch(e->e.id().equals("minecraft:bedrock") || e.id().equals("minecraft:dirt")),
+                                    "unobtainable and uncraftable items hidden");
+                            pane.search.setValue("");
+                        }
+                        var e=new net.minecraft.client.input.MouseButtonEvent(pane.x+pane.split+13,pane.y+68,
+                                new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0));
+                        String id=pane.filtered.getFirst().id();
+                        pane.mouseClicked(e,false);pane.mouseClicked(e,false);
+                        require(pane.edits.get(id).equals("2"),"left click adds twice");
+                        pane.edits.clear();pane.save();
+                    }
+                    if (tick==12) shot("items");
+                    if (tick<20) return;
+                    mc.gui.setScreen(new TierPage(new Dashboard()));next();
+                }
+                case 5 -> {
+                    if (tick==12) shot("threshold");
+                    if (tick<20) return;
+                    mc.gui.setScreen(null);
+                    var db=AutoStock.db;
+                    AutoStock.start(new Scan(mc,db,grounded() || recess()?List.of(highRow()):db.world.depot.areas.stream().filter(a->a.mode().supply()).toList(),false));
+                    next();
+                }
+                case 6 -> {
+                    task();if (!AutoStock.task.finished) return;
+                    var db=AutoStock.db;
+                    record("scan results "+db.world.depot.lastScan);
+                    if (meal() && !mealOrder()) {
+                        require(!db.world.depot.shelves.containsKey(p(3,2)) && db.world.depot.retry.isEmpty(),"food not scanned as stock");
+                        require(mc.player.getFoodData().getFoodLevel()>6,"refed during scan");
+                        require(mc.player.getInventory().getSelectedSlot()==0,"restored selected slot");
+                        runServer(w->{
+                            var pl=w.getServer().getPlayerList().getPlayers().getFirst();
+                            require(at(w,p(3,2)).getItem(0).getCount()==18,"ate two steaks");
+                            for(int i=0;i<9;i++) require(ItemStack.matches(pl.getInventory().getItem(i),new ItemStack(Items.DIRT,2+i)),
+                                    "unchanged slot "+i);
+                        });
+                        stage=11;tick=0;return;
+                    }
+                    if (high()) {
+                        for (int i=0;i<elevated.size();i++) {
+                            var s=db.world.depot.byItem(Catalog.id(elevated.get(i)));
+                            require(s!=null && s.node().p().equals(new P(i+2,Y+elevation(),-1)) && s.quantity()==i+1,"high chest "+i);
+                        }
+                        if (grounded()) require(!leftFloor && airborneOpens==0,"reached all five high chests without jumping");
+                        else require(airborneOpens>=5,"opened five chests in midair "+airborneOpens);
+                        var shelf=new Stockroom(new Dashboard());mc.gui.setScreen(shelf);
+                        if (grounded()) stockSort(shelf);
+                        shelf.search.setValue("rl");
+                        require(shelf.entries.getFirst().item().equals("minecraft:furnace"),"warehouse initials");
+                        var choices=new ChoicePage(new Dashboard());mc.gui.setScreen(choices);
+                        choices.search.setValue("rl");
+                        require(choices.results.stream().anyMatch(e->e.id.equals("minecraft:furnace")),"choices initials");
+                        mc.gui.setScreen(new Records(new Dashboard(),true));stage=43;tick=0;return;
+                    }
+                    if (colors()) {
+                        var wh=db.world.depot;
+                        wh.register(new Area(Mode.NORMAL,p(-3,2),p(-1,2)));db.save();
+                        var saved=Data.load(db.folder.resolve("warehouse.json"),Data.World.class,null).depot;
+                        require(saved.scanMarks.size()==2 && !saved.scanMarks.get(wh.areas.get(0)).green() &&
+                            saved.scanMarks.get(wh.areas.get(1)).green() && !saved.scanMarks.containsKey(wh.areas.getLast()),
+                            "persistent orange, green, unscanned states");
+                        mc.gui.setScreen(new Records(new Dashboard(),true));stage=33;tick=0;return;
+                    }
+                    require(db.world.depot.shelves.size()==(extended()?3+row.size():gates()?6:pure()?10:routes()?8:batches()?4:3),"all shelves after deduplication");
+                    if (gates()) require(!db.world.depot.shelves.containsKey(p(7,2)),"empty barrel not recorded");
+                    if (extended()) for (int i=0;i<row.size();i++) {
+                        var shelf=db.world.depot.byItem(Catalog.id(row.get(i)));
+                        require(shelf!=null && shelf.quantity()==i+3 && shelf.node().p().equals(new P(i,Y+4,-3)),"row position "+i);
+                    }
+                    require(db.world.depot.byItem("minecraft:cobblestone").quantity()==(extended()?1728:pure()?5:120),"scan ignores player");
+                    mc.gui.setScreen(new Stockroom(new Dashboard()));
+                    stage=20;tick=0;
+                }
+                case 43 -> {
+                    if (tick==6) shot("scan-list");
+                    if (tick<10) return;
+                    var page=(Records)mc.gui.screen();
+                    page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+21,page.y+38,
+                            new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+                    require(mc.gui.screen()==null && highRow().equals(Stockroom.region),"area highlighted from scan list");
+                    new Walk(mc).look(highRow().a().center());next();
+                }
+                case 44 -> {
+                    if (tick==6) shot("scan-outline");
+                    if ((grounded() || recess()) && tick==10) {
+                        var ticket=new Rules.Ticket(Map.of("minecraft:furnace",new Rules.Line(1,0,1,"")),Map.of());
+                        AutoStock.start(new Fulfill(mc,AutoStock.db,ticket,"ground",AutoStock.recipes()));
+                        stage=46;tick=0;return;
+                    }
+                    if (tick>=10) {stage=11;tick=0;}
+                }
+                case 46 -> {
+                    task();
+                    if (!AutoStock.task.finished) return;
+                    var f=(Fulfill)AutoStock.task;
+                    require(!leftFloor && f.order.stored.equals(Map.of("minecraft:furnace",1)),"high withdrawal and delivery");
+                    if (recess()) require(nearestWall>.28 && nearestWall<2 && mc.player.onGround(),"safe jump and return "+nearestWall);
+                    stage=11;tick=0;
+                }
+                case 33 -> {
+                    if(tick==7) shot("scan-status");
+                    if(tick<12) return;
+                    var db=AutoStock.db;
+                    AutoStock.start(new Scan(mc,db,List.of(db.world.depot.areas.get(1)),false));next();
+                }
+                case 34 -> {
+                    task();if (!AutoStock.task.finished) return;
+                    var wh=AutoStock.db.world.depot;
+                    require(wh.retry.size()==1,"scanning another area retains its neighbour's retry");
+                    if (serverTask!=null) return;
+                    runServer(w->at(w,p(8,2)).clearContent());next();
+                }
+                case 35 -> {
+                    if (serverTask!=null || tick<3) return;
+                    AutoStock.start(new Scan(mc,AutoStock.db,List.of(),true));next();
+                }
+                case 36 -> {
+                    task();if (!AutoStock.task.finished) return;
+                    var db=AutoStock.db;
+                    var saved=Data.load(db.folder.resolve("warehouse.json"),Data.World.class,null).depot;
+                    require(saved.scanMarks.size()==2 && saved.scanMarks.values().stream().allMatch(ScanMark::green)
+                            && saved.retry.isEmpty(),"retrying now-empty failed barrel restored green");
+                    mc.gui.setScreen(new Records(new Dashboard(),false));next();
+                }
+                case 37 -> {
+                    if (tick==7) shot("scan-retry");
+                    if (tick<12) return;
+                    mc.gui.setScreen(null);stage=11;tick=0;
+                }
+                case 20 -> {
+                    if(tick==5) shot("warehouse");
+                    if(tick<10) return;
+                    var s=(Stockroom)mc.gui.screen();
+                    if (routes()) stockSort(s);
+                    require(s.section==Mode.NORMAL && s.entries.stream().noneMatch(v->v.mode()==Mode.BULK),"ordinary tab only");
+                    clickButton(s,"大宗物品");
+                    require(s.entries.size()==(extended()?row.size():0) && s.entries.stream().allMatch(v->v.mode()==Mode.BULK),"bulk tab only");
+                    s.search.setValue("minecraft:gold_block");
+                    if (extended()) require(s.entries.size()==1 && s.entries.getFirst().node().p().equals(new P(0,Y+4,-3)),"bulk search");
+                    clickButton(s,"普通物品");
+                    require(s.entries.isEmpty(),"bulk search never leaks into ordinary tab");
+                    s.search.setValue(pure()?"minecraft:cobblestone":"圆石");
+                    require(s.entries.size()==1 && s.entries.getFirst().node().p().equals(source),"shelf search");
+                    s.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(s.x+s.left+4,s.y+Stockroom.TOP+4,
+                            new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+                    require(mc.gui.screen()==null,"highlight returns to game");
+                    new Walk(mc).look(source.center());
+                    next();
+                }
+                case 21 -> {
+                    if(tick==6) shot("highlight");
+                    if(tick<10) return;
+                    var page=new ChoicePage(new Dashboard());
+                    require(page.all.get("minecraft:furnace").preferred.equals("minecraft:cobblestone"),"default furnace");
+                    mc.gui.setScreen(page);
+                    next();
+                }
+                case 22 -> {
+                    if(tick==6) shot("choices");
+                    if(tick<10) return;
+                    var page=(ChoicePage)mc.gui.screen();
+                    checkCategories(page);
+                    if (routes()) {
+                        var effective=Choices.effective(AutoStock.recipes(),Map.of());
+                        Choices.PRESETS.forEach((id,pref)->require(pref.equals(effective.get(id)),"preset "+id));
+                        page.search.setValue("泥灰岩");
+                        require(page.results.size()==1 && page.results.getFirst().family.equals("tuff"),"tuff alias");
+                        openRoute(page,"minecraft:cyan_dye");
+                        stage=51;tick=0;return;
+                    }
+                    openContainerChoices(page,"收纳袋");
+                    stage=41;tick=0;
+                }
+                case 51 -> {
+                    if (tick==6) shot("cyan");
+                    if (tick<10) return;
+                    var route=(RoutePage)mc.gui.screen();
+                    require(route.entry.options.size()==2,"two cyan choices");
+                    move(route,"minecraft:pitcher_plant",0);
+                    move(route,"minecraft:blue_dye+minecraft:green_dye",0);
+                    toggleRoute(route,"minecraft:pitcher_plant");
+                    var saved=new Data(AutoStock.db.base).cfg.choices;
+                    require(saved.get("minecraft:cyan_dye").enabled().equals(List.of("minecraft:blue_dye+minecraft:green_dye")),
+                            "saved compound recipe");
+                    clickButton(route,"全部禁用");
+                    require(route.entry.shared(AutoStock.db.cfg.choices).enabled().isEmpty(),"stock only");
+                    clickButton(route,"全部启用");
+                    clickButton(route,"恢复默认");
+                    route.onClose();
+                    openRoute((ChoicePage)mc.gui.screen(),"涂蜡铜制品");next();
+                }
+                case 52 -> {
+                    if (tick==6) shot("waxed");
+                    if (tick<10) return;
+                    var route=(RoutePage)mc.gui.screen();
+                    var group=(MaterialGroup)route.entry;
+                    move(route,"minecraft:honeycomb",0);
+                    var saved=new Data(AutoStock.db.base).cfg.choices;
+                    require(group.members.size()==24 && group.shared(saved).item().equals("minecraft:honeycomb"),
+                            "saved all waxed products");
+                    move(route,"minecraft:waxed_copper_block",0);
+                    require(group.shared(AutoStock.db.cfg.choices).item().equals("minecraft:waxed_copper_block"),
+                            "switched to waxed blocks");
+                    clickButton(route,"逐项设置");next();
+                }
+                case 53 -> {
+                    if (tick==6) shot("products");
+                    if (tick<10) return;
+                    var route=(RoutePage)mc.gui.screen();
+                    clickButton(route,Catalog.label("minecraft:waxed_copper_block"));
+                    var product=(RoutePage)mc.gui.screen();
+                    require(product!=route && !product.entry.grouped(),"open individual item");
+                    move(product,product.order.stream().filter(s->s.contains("honeycomb")).findFirst().orElseThrow(),0);
+                    product.onClose();
+                    var saved=new Data(AutoStock.db.base).cfg.choices;
+                    require(route.entry.shared(saved)==null && saved.get(product.entry.id).item().contains("honeycomb"),"mixed selections");
+                    clickButton(route,"整组恢复默认");
+                    require(!route.entry.custom(new Data(AutoStock.db.base).cfg.choices),"group reset");
+                    route.onClose();
+                    var page=(ChoicePage)mc.gui.screen();
+                    if (pure()) {
+                        page.search.setValue("minecraft:furnace");
+                        int index=page.results.indexOf(page.all.get("minecraft:furnace"));
+                        require(index>=0,"furnace found");
+                        page.mouseClicked(event(page.x+43,page.y+ChoicePage.TOP+index*ChoicePage.ROW+6),false);
+                        var furnace=(RoutePage)mc.gui.screen();
+                        clickButton(furnace,"恢复默认");
+                        move(furnace,"minecraft:blackstone",0);
+                        move(furnace,"minecraft:cobblestone",0);
+                        toggleRoute(furnace,"minecraft:cobbled_deepslate");
+                        var savedChoice=new Data(AutoStock.db.base).cfg.choices.get("minecraft:furnace");
+                        require(savedChoice.enabled().equals(List.of("minecraft:cobblestone","minecraft:blackstone")),"furnace order on disk");
+                        furnace.onClose();
+                        page.mouseClicked(event(page.x+43,page.y+ChoicePage.TOP+index*ChoicePage.ROW+6),false);
+                        var reopened=(RoutePage)mc.gui.screen();
+                        require(reopened.blocked.equals(savedChoice.blocked()) && reopened.order.equals(savedChoice.order()),"settings survived reopen");
+                        stage=54;tick=0;return;
+                    }
+                    openContainerChoices(page,"收纳袋");
+                    stage=41;tick=0;
+                }
+                case 54 -> {
+                    if (tick==6) shot("furnace-priority");
+                    if (tick<10) return;
+                    ((RoutePage)mc.gui.screen()).onClose();
+                    openContainerChoices((ChoicePage)mc.gui.screen(),"收纳袋");
+                    stage=41;tick=0;
+                }
+                case 41,42 -> {
+                    if (tick==6) shot(stage==41?"bundle-options":"shulker-options");
+                    if (tick<10) return;
+                    pickBlack((RoutePage)mc.gui.screen());
+                    var page=(ChoicePage)mc.gui.screen();
+                    if (stage==41) {openContainerChoices(page,"潜隐盒");next();return;}
+                    page.search.setValue("淡蓝色羊毛台阶");
+                    page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+50,page.y+ChoicePage.TOP+5,
+                            new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+                    require(mc.gui.screen() instanceof RoutePage,"one result for light blue wool slabs");
+                    stage=30;tick=0;
+                }
+                case 30 -> {
+                    if(tick==5) shot("colors");
+                    if(tick<10) return;
+                    var c=(RoutePage)mc.gui.screen();
+                    move(c,"minecraft:white_wool_slab",0);
+                    c.onClose();
+                    var db=AutoStock.db;
+                    require(mc.gui.screen() instanceof ChoicePage && c.entry.members.stream().allMatch(db.cfg.choices::containsKey),
+                            "choice saved for all 16 colors");
+                    require(db.cfg.choices.get("minecraft:blue_wool_slab").item().equals("minecraft:white_wool_slab"),
+                            "white dyeing route selected");
+                    c.entry.reset(db.cfg.choices);db.settings();
+                    mc.gui.setScreen(new ItemPage(new Dashboard(),ItemPage.Kind.NO_CRAFT));next();
+                }
+                case 31 -> {
+                    var page=(ItemPage)mc.gui.screen();
+                    if(tick==3) {
+                        page.search.setValue("minecraft:stone_stairs");
+                        page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+page.split+13,page.y+68,
+                                new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+                        require(new Data(AutoStock.db.base).cfg.noCraft.contains("minecraft:stone_stairs"),"no craft stored");
+                    }
+                    if(tick==6) shot("no-craft");
+                    if(tick<10) return;
+                    if (routes()) {
+                        AutoStock.db.cfg.noCraft.add("minecraft:iron_ingot");
+                        var families=Choices.list(AutoStock.recipes().recipes);
+                        families.get("minecraft:red_wool_slab").choose(AutoStock.db.cfg.choices,new Rules.Preference("minecraft:white_wool_slab"));
+                        families.get("minecraft:red_carpet").choose(AutoStock.db.cfg.choices,new Rules.Preference("minecraft:red_wool"));
+                    } else AutoStock.db.cfg.noCraft.clear();
+                    AutoStock.db.settings();
+                    var browser=new ProjectionPage(new Dashboard());
+                    Path fixtures=Path.of("check-directories").toAbsolutePath();
+                    for(int i=0;i<26;i++) Files.createDirectories(fixtures.resolve("仓库投影 "+(char)('A'+i)));
+                    browser.dir=fixtures;browser.field=fixtures.toString();
+                    mc.gui.setScreen(browser);
+                    browser.mouseScrolled(120,100,0,-1);
+                    require(browser.scroll.offset==1,"one scroll advances one file");
+                    browser.mouseScrolled(120,100,0,-1);
+                    browser.mouseScrolled(120,100,0,1);
+                    require(browser.scroll.offset==1,"reverse scroll moves one file");
+                    stage=24;tick=0;
+                }
+                case 24 -> {
+                    if(tick==5) shot("file-browser");
+                    if(tick<10) return;
+                    var db=AutoStock.db;
+                    var desired=new LinkedHashMap<String,Integer>();
+                    desired.put("minecraft:cobblestone",65);
+                    if (batches()) {
+                        desired.clear();
+                        if (chain()) desired.put("minecraft:oak_fence_gate",182);
+                        else desired.put("minecraft:oak_planks",plankCount()-(tight()?10:64));
+                    }
+                    if (routes()) {
+                        desired.clear();
+                        if (pure()) desired.put("minecraft:furnace",1);
+                        desired.put("minecraft:stone_stairs",5);desired.put("minecraft:iron_trapdoor",1);
+                        desired.put("minecraft:red_wool_slab",5);desired.put("minecraft:light_blue_carpet",3);
+                    }
+                    if (gates()) {
+                        desired.clear();
+                        Path path=Path.of("check-order.litematic");
+                        if (Files.exists(path)) {
+                            var projection=Blueprint.open(path);
+                            desired.putAll(projection.all());
+                            require(desired.equals(Map.of("minecraft:birch_fence_gate",64,"minecraft:oak_fence_gate",105)),
+                                    "exact schematic quantities "+desired);
+                            require(new FileProjection(path).all().equals(desired),"local projection parity "+projection.getClass().getSimpleName()+" "+desired);
+                        } else {
+                            desired.put("minecraft:birch_fence_gate",64);desired.put("minecraft:oak_fence_gate",105);
+                        }
+                    }
+                    if (reuse()) desired.put("minecraft:stick",4);
+                    if (mixed()) {
+                        db.world.depot.shelves.values().removeIf(s->s.item().equals("minecraft:stick"));
+                        desired.put("minecraft:oak_fence_gate",2);desired.put("minecraft:stone_stairs",5);
+                    }
+                    Preview.open(new Dashboard(),desired,"integration");stage=23;tick=0;
+                }
+                case 23 -> {
+                    if (tick<6) return;
+                    var p=(Preview)mc.gui.screen();
+                    p.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(p.x+p.w-60,p.y+p.b+9,
+                            new net.minecraft.client.input.MouseButtonInfo(1,0)),false);
+                    require(AutoStock.task instanceof Fulfill && AutoStock.active(),"preview click started "+p.warning);
+                    if (mealOrder()) runServer(w->{
+                        var pl=w.getServer().getPlayerList().getPlayers().getFirst();
+                        pl.getFoodData().setSaturation(0);pl.getFoodData().setFoodLevel(6);
+                    });
+                    if (fullStash()) {
+                        // Seed the post-craft state without running 27 independent recipe chains.
+                        var f=(Fulfill)AutoStock.task;
+                        for (int i=0;i<28;i++) if (i!=9) f.cargo.original[i]=ItemStack.EMPTY;
+                        require(f.cargo.loose().equals(extraItems),"27 simulated surplus stacks");
+                        f.surplus.stash();
+                    }
+                    stage=7;tick=0;
+                }
+                case 7,45 -> {
+                    if (recover((Fulfill)AutoStock.task)) return;
+                    task();if (!AutoStock.task.finished) return;
+                    var order=((Fulfill)AutoStock.task).order;
+                    record("trips "+trips+" station menus "+tables+" shifts "+shifts);
+                    if (chain()) {
+                        require(trips.get("minecraft:oak_fence_gate").equals(List.of(192)) && tables.size()==1,"192 gates in one visit");
+                        require(order.crafted.equals(Map.of("minecraft:oak_fence_gate",192,"minecraft:oak_planks",768,
+                                "minecraft:stick",768)),"exact intermediate counts");
+                    } else if (forceBatch()) {
+                        require(trips.get("minecraft:oak_planks").equals(List.of(1920,40)),"only re-made missing 40");
+                        require(order.obtained.get("minecraft:oak_log")==490,"ten more logs needed after rescan");
+                    } else if (batches()) {
+                        var expected=tight()?List.of(192,192,128):List.of(1920);
+                        require(trips.get("minecraft:oak_planks").equals(expected),"maximal withdrawals "+expected);
+                        require(tables.size()==expected.size() && shifts==(tight()?3:8),"one table per trip and full grids");
+                        require(order.crafted.get("minecraft:oak_planks")==plankCount(),"all planks credited");
+                    }
+                    if (gates()) {
+                        require(trips.get("minecraft:oak_fence_gate").equals(List.of(115)),"one oak gate trip");
+                        if (forceGrid()) require(interruptedGrid,"interrupted grid restarted");
+                        require(tables.size()==(reuse() || forceGrid()?3:2) && shifts==(reuse()?6:5),"expected menus and grid count");
+                        require(order.crafted.get("minecraft:birch_planks")==128,"credited exactly 128 birch planks");
+                        require(order.crafted.get("minecraft:oak_planks")==232,"credited exactly 232 oak planks");
+                    }
+                    if (routes()) {
+                        require(order.toStore()==(skipFurnace()?6:5) && order.issues.size()==(skipFurnace()?3:2) &&
+                                order.issues.containsKey("minecraft:furnace")==skipFurnace() &&
+                                order.issues.values().stream().filter(v->v.contains("不合成")).count()==2,
+                                "exact stock-only shortfall "+order.issues);
+                        AutoStock.db.cfg.noCraft.clear();AutoStock.db.cfg.choices.clear();AutoStock.db.settings();
+                    } else require(order.toStore()==0,"job ledger complete");
+                    require(order.boxes.size()==boxes(),"one receipt per box");
+                    require(order.boxes.getFirst().p().equals(storage),"storage position");
+                    next();
+                }
+                case 8 -> {if (tick>8) {stage=11;tick=0;runServer(this::verify);}}
+                case 11 -> {if (serverTask==null) {record("ALL PASS");next();mc.disconnectWithSavingScreen();}}
+                case 12 -> {if (tick>30 && mc.level==null) {done=true;mc.stop();}}
+            }
+        } catch (Throwable e) {
+            e.printStackTrace();record("FAIL "+e);done=true;mc.stop();
+        }
+    }
+}
