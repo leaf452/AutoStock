@@ -100,6 +100,32 @@ abstract class Page extends Screen {
         } catch (NumberFormatException ignored) {}
         throw new IllegalArgumentException(zero?"请填写非负整数":"请填写正整数");
     }
+    static int adjust(int value,int size,int groups,boolean justAdded) {
+        long base=justAdded && value==1 && groups>0?0:value;
+        long result=base+(long)groups*size;
+        if (result>Integer.MAX_VALUE) throw new IllegalArgumentException("数量过大，请拆单");
+        return (int)Math.max(1,result);
+    }
+    void quantity(int a,int t,int width,String id,String value,BooleanSupplier fresh,Consumer<String> change) {
+        int stack=Catalog.size(id),step=Math.min(32,(width-50)/4);
+        var field=input(a+2*step,t,width-4*step,value,"数量",10,change);
+        for (int groups:new int[]{-27,-1,1,27}) {
+            int pos=switch (groups) {
+                case -27 -> a; case -1 -> a+step;
+                case 1 -> a+width-2*step+2; default -> a+width-step+2;
+            };
+            String unit=Math.abs(groups)==1?"组":"盒";
+            String sign=groups<0?"-":"+";
+            var control=button(pos,t,step-2,18,sign+unit,()->{
+                int current=field.getValue().isBlank()?0:number(field.getValue(),true);
+                int next=adjust(current,stack,groups,fresh.getAsBoolean());
+                String result=Integer.toString(next);
+                if (result.equals(field.getValue())) change.accept(result);
+                else field.setValue(result);
+            });
+            control.setTooltip(Tooltip.create(Component.literal(sign+"1"+unit+" · "+Math.abs(groups)*stack+" 个")));
+        }
+    }
     int pages() {return Math.max(1,Math.ceilDiv(total,rows));}
     void range(int count,int capacity) {
         total=count;rows=Math.max(1,capacity);page=Math.clamp(page,0,pages()-1);

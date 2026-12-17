@@ -24,6 +24,15 @@ public final class Check {
     }
     static void section(String s){System.out.printf(Locale.ROOT,"PASS %-32s checks=%d%n",s,n);}
     static void rules() {
+        for (int size:new int[]{1,16,64}) {
+            eq(Page.adjust(1,size,27,true),27*size);
+            eq(Page.adjust(1,size,1,true),size);
+            eq(Page.adjust(1,size,1,false),size+1);
+            eq(Page.adjust(27*size,size,1,false),28*size);
+            eq(Page.adjust(28*size,size,-27,false),size);
+            eq(Page.adjust(size,size,-27,false),1);
+        }
+        bad(()->Page.adjust(Integer.MAX_VALUE,64,27,false));
         int[][] cases={{64,64,64},{65,64,75},{1728,64,1738},{1729,64,1793},{16,16,16},{17,16,27},
             {432,16,442},{433,16,449},{2,1,2},{100,64,110},{60,64,60},{0,64,0}};
         for (int[] c:cases) eq(calculate(c[0],c[1],defaults()).target(),c[2]);
@@ -91,6 +100,21 @@ public final class Check {
         limited=new Planner(recipes,EnumSet.allOf(Tool.class),Map.of("stone",normal(120),"stairs",normal(5)),Map.of(),Set.of(),Set.of("stairs"));
         var partial=limited.plan("stairs",8,Map.of());
         eq(partial.produced(),5);eq(partial.make().size(),0);eq(partial.take(),Map.of("stairs",5));
+        for (Source shelf:List.of(normal(10),new Source(0,true,""),new Source(0,true,"断供"))) {
+            var custom=plan(Map.of("furnace",shelf,"cobble",normal(16)),true);
+            var made=custom.plan("furnace",2,Map.of("furnace",1),true);
+            eq(made.produced(),2);eq(made.take(),Map.of("cobble",8));eq(made.make().getFirst().times(),1);
+            var shortage=custom.plan("furnace",3,Map.of(),true);
+            eq(shortage.produced(),2);eq(shortage.take(),Map.of("cobble",16));eq(shortage.issue().isEmpty(),false);
+        }
+        var stocked=plan(Map.of("furnace",normal(10),"cobble",normal(16)),true);
+        eq(stocked.plan("furnace",1,Map.of(),true).take(),Map.of("cobble",8));
+        eq(stocked.plan("furnace",1,Map.of()).take(),Map.of("furnace",1));
+        var cycle=plan(Map.of("ironblock",normal(10)),true).plan("ironblock",1,Map.of(),true);
+        eq(cycle.produced(),0);eq(cycle.take(),Map.of());
+        eq(limited.plan("stairs",1,Map.of(),true).issue().contains("不合成列表"),true);
+        var noStation=new Planner(recipes,Set.of(),Map.of("furnace",normal(10)),Map.of(),Set.of());
+        eq(noStation.plan("furnace",1,Map.of(),true).issue().contains("没有可用工作站"),true);
         section("finite, bulk, preference, craft");
     }
     static void priorities() {
@@ -282,6 +306,26 @@ public final class Check {
         var p=order.progress("a",Map.of("a",6));
         eq(p.stored(),64);eq(p.transit(),26);eq(p.missing(),10);eq(p.baseShort(),0);eq(p.extraShort(),10);
         eq(order.toStore(),36L);
+        var db=new Data(Path.of("tests","completed-orders"));
+        db.cfg.custom=new LinkedHashMap<>(Map.of("a",100,"b",2,"skip",3));
+        db.cfg.renamed=new LinkedHashMap<>(Map.of("b|one",2,"b|two",2,"b|three",1));
+        var requests=new Ticket(Map.of("a",new Line(100,0,100,""),"b",new Line(2,0,2,"")),Map.of("skip",3));
+        var manual=new Order(requests,Preview.CUSTOM);
+        var pos=new P(1,2,3);
+        manual.boxed=Map.of("a",64,"b",2);manual.deposit(pos,0);
+        var pending=manual.clearCompleted(db);
+        eq(pending.lines().keySet(),Set.of("a"));eq(pending.ignored(),requests.ignored());
+        eq(new Data(db.base).cfg.custom,Map.of("a",100,"skip",3));
+        eq(manual.ticket.count(),102L);eq(manual.toStore(),36L);
+        manual.boxed=Map.of("a",36);manual.deposit(pos,1);
+        eq(manual.clearCompleted(db),null);eq(new Data(db.base).cfg.custom,Map.of("skip",3));
+        var named=new Order(new Ticket(Map.of("b|one",new Line(2,0,2,""),"b",new Line(1,0,1,"")),
+                Map.of(),Set.of("b|three")),Preview.RENAME);
+        named.boxed=Map.of("b",1,"b|one",2);named.deposit(pos,2);
+        eq(named.clearCompleted(db),null);eq(new Data(db.base).cfg.renamed,Map.of("b|two",2));
+        var projection=new Order(requests,"projection");
+        projection.boxed=Map.of("a",100,"b",2,"skip",3);projection.deposit(pos,3);
+        eq(projection.clearCompleted(db),requests);eq(db.cfg.custom,Map.of("skip",3));
         section("packing ledger");
     }
     static List<ItemStack> inventory(int free) {
@@ -491,6 +535,8 @@ public final class Check {
         section("grouped materials, PCL defaults and compound routes");
     }
     public static void main(String[] args) throws Exception {
+        if (args.length==1 && args[0].equals("ledger")) {ledger();return;}
+        if (args.length==1 && args[0].equals("planner")) {planner();return;}
         try {
             rules();planner();priorities();warehouse();roads();transfer();inventoryProjection();splits();ledger();vanilla();section("ALL");
         } catch (Throwable failure) {

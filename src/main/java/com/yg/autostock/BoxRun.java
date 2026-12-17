@@ -11,7 +11,7 @@ import static com.yg.autostock.Rules.add;
 
 /** Borrow one single-material box, then return that same physical box to its exact slot. */
 final class BoxRun {
-    enum Phase { SITE, PLACE, OPEN, TAKE, VERIFY, MINE, PICKUP, RETURN, CONFIRM }
+    enum Phase { SITE, PLACE, OPEN, TAKE, VERIFY, MINE, PICKUP, RETURN, CONFIRM, STORE_EMPTY, VERIFY_EMPTY }
     final Fulfill f;
     final CollectionRun fetch;
     final Node source;
@@ -21,6 +21,10 @@ final class BoxRun {
     List<ItemStack> manifest;
     Phase phase=Phase.SITE;
     P site;
+    private final BoxSites sites;
+    private BoxSites.Spot plan;
+    private boolean sneaking;
+    private int attempts,settle;
     private int time, aimed;
     private int temporary=-1,hot;
     private boolean started;
@@ -41,7 +45,10 @@ final class BoxRun {
         oldHand=f.cargo.inv.getSelectedSlot();
         int slotInBag=f.cargo.hand>=0 && f.cargo.inv.getItem(f.cargo.hand).isEmpty()?f.cargo.hand:f.cargo.inv.getFreeSlot();
         if (slotInBag<0 || f.cargo.free()<2) throw new IllegalStateException("拆盒至少需要两个空背包格");
-        if (findSite()==null) throw new IllegalStateException("原料箱附近没有可放盒的实心地面，请留出一格地面和上方两格空气");
+        sites=new BoxSites(f);
+        plan=sites.find();
+        if (plan==null) throw new IllegalStateException("附近未找到可用箱顶或空地，原料盒仍在原箱 · "+source.p());
+        site=plan.box();
         f.cargo.move(f.mc,f.menu,slot,Slots.playerSlot(f.menu,slotInBag),1,false);
         f.cargo.boxSlot=slotInBag;
         hot=slotInBag;
@@ -50,42 +57,32 @@ final class BoxRun {
     String location() {
         return "原料盒 · "+source.p()+" 第 "+(originalSlot+1)+" 格"+(site==null?"":" · 临时位置 "+site);
     }
-    private boolean clear(P pos) {
-        var p=pos.pos();
-        var floor=f.level.getBlockState(p.below());
-        if (!f.level.hasChunkAt(p) || !f.level.getBlockState(p).isAir() || !f.level.getBlockState(p.above()).isAir()
-                || !floor.isFaceSturdy(f.level,p.below(),Direction.UP) || !floor.isSolidRender()
-                || f.level.getBlockEntity(p.below())!=null || floor.getBlock() instanceof CraftingTableBlock
-                || floor.getBlock()==Blocks.NOTE_BLOCK || floor.isSignalSource()
-                || !f.level.noCollision(new AABB(p).expandTowards(0,0.55,0))
-                || !f.level.getEntities(f.mc.player,new AABB(p).inflate(.1)).isEmpty()
-                || f.mc.player.getBoundingBox().intersects(new AABB(p).inflate(.12))) return false;
-        if (f.wh.areas.stream().anyMatch(a->a.contains(pos)) ||
-                f.wh.machines.stream().anyMatch(m->m.box().equals(pos)||m.note().equals(pos))) return false;
-        for (var dir: Direction.values()) {
-            Block neighbor=f.level.getBlockState(p.relative(dir)).getBlock();
-            if (neighbor instanceof HopperBlock || neighbor==Blocks.PISTON || neighbor==Blocks.STICKY_PISTON ||
-                    neighbor instanceof ObserverBlock || neighbor instanceof DispenserBlock) return false;
-        }
-        return true;
+    private void releaseSneak() {
+        if (!sneaking) return;
+        var key=f.mc.options.keyShift;
+        key.setDown(false);
+        if (key.isDown()) key.setDown(true); // Toggle sneak switches on the next press.
+        sneaking=false;
     }
-    private BlockHitResult top(P pos) {
-        var from=f.mc.player.getEyePosition();var to=Vec3.atBottomCenterOf(pos.pos()).add(0,-0.01,0);
-        if (from.distanceTo(to)>f.mc.player.blockInteractionRange()-0.12) return null;
-        var hit=f.level.clip(new net.minecraft.world.level.ClipContext(from,to,
-                net.minecraft.world.level.ClipContext.Block.OUTLINE,net.minecraft.world.level.ClipContext.Fluid.NONE,f.mc.player));
-        return hit.getType()==HitResult.Type.BLOCK && hit.getDirection()==Direction.UP &&
-                hit.getBlockPos().equals(pos.pos().below()) ? hit : null;
-    }
-    private P findSite() {
-        var p=f.mc.player.blockPosition();
-        List<P> candidates=new ArrayList<>();
-        for (var raw:BlockPos.betweenClosed(p.offset(-3,-1,-3),p.offset(3,0,3))) {
-            P pos=P.of(raw);
-            if (pos.dist(f.mc.player.position())<.95 || !clear(pos) || top(pos)==null) continue;
-            candidates.add(pos);
+    private void returnUnused() {
+        releaseSneak();f.resetAccess();
+        if (!ItemStack.matches(f.cargo.inv.getItem(hot),kind)) {
+            f.pause("未能确认手中的原料盒，请核对 · "+location());return;
         }
-        return candidates.stream().min(Comparator.comparingDouble(a->a.dist(f.mc.player.position()))).orElse(null);
+        int slot=temporary>=0?temporary:hot;
+        restore();f.cargo.boxSlot=slot;
+        returned=kind.copy();
+        blocked="未能到达可用箱顶或空地";
+        transition(Phase.RETURN);
+    }
+    private void retrySite() {
+        releaseSneak();f.resetAccess();
+        sites.reject(plan);
+        if (++attempts>=10) {returnUnused();return;}
+        var next=sites.find();
+        if (next==null) {returnUnused();return;}
+        plan=next;site=plan.box();aimed=settle=0;
+        f.delay=3;
     }
     private void transferHand(int a,int hotSlot) {
         var m=f.mc.player.inventoryMenu;
@@ -113,6 +110,7 @@ final class BoxRun {
     }
     boolean mining() {return phase==Phase.MINE && started && !f.paused && !f.finished;}
     void stop() {
+        releaseSneak();
         if (started) {
             if (f.mc.gameMode!=null) f.mc.gameMode.stopDestroyBlock();
             started=false;
@@ -120,7 +118,7 @@ final class BoxRun {
         if (phase==Phase.MINE || phase==Phase.SITE) f.cargo.inv.setSelectedSlot(oldHand);
     }
     void resume() {
-        time=0;aimed=0;
+        time=0;aimed=0;settle=0;
         if (phase==Phase.MINE && f.level.getBlockState(site.pos()).isAir()) phase=Phase.PICKUP;
         else if (phase==Phase.MINE) phase=Phase.VERIFY;
     }
@@ -135,8 +133,13 @@ final class BoxRun {
             case MINE -> "收回原料盒";
             case PICKUP -> "拾取原料盒";
             case RETURN,CONFIRM -> "归还原料盒 · "+source.p()+" #"+(originalSlot+1);
+            case STORE_EMPTY,VERIFY_EMPTY -> "空原料盒送往储存区";
         };
-        if (++time>800) {f.pause("拆盒等待超时 · "+location());return;}
+        if (++time>800) {
+            if (phase==Phase.SITE) returnUnused();
+            else f.pause("拆盒等待超时 · "+location());
+            return;
+        }
         switch (phase) {
             case SITE -> place();
             case PLACE -> confirmPlace();
@@ -144,26 +147,38 @@ final class BoxRun {
             case MINE -> mine();
             case PICKUP -> pickup();
             case RETURN,CONFIRM -> restoreBox();
+            case STORE_EMPTY,VERIFY_EMPTY -> f.ship.store(this);
         }
     }
     private void place() {
-        if (site==null || !clear(site) || top(site)==null) {
-            site=findSite(); aimed=0;
-            if (site==null) {f.pause("找不到安全放盒位置 · "+location());return;}
+        var player=f.mc.player;
+        if (plan.stand()!=null && !player.blockPosition().equals(plan.stand())) {
+            f.status="前往放盒位置 · "+site;
+            if (++settle>230 || !f.walk.stand(plan.stand())) retrySite();
+            return;
         }
+        if (f.walk.active()) {f.walk.stop();settle=0;}
+        if (++settle>45 || !sites.valid(plan)) {retrySite();return;}
+        if (!player.onGround() || player.getDeltaMovement().horizontalDistanceSqr()>.0004) return;
         prepareHand();
         f.cargo.inv.setSelectedSlot(hot);
         if (!ItemStack.matches(f.cargo.inv.getItem(hot),kind)) throw new IllegalStateException("待放盒不符");
-        var hit=top(site);
+        if (plan.sneak()) {
+            var key=f.mc.options.keyShift;
+            if (!sneaking && !key.isDown()) {key.setDown(true);sneaking=true;return;}
+            if (!player.isShiftKeyDown() || !player.getLastSentInput().shift()) return;
+        } else if (player.isShiftKeyDown()) return;
+        var hit=sites.hit(site);
+        if (hit==null) {retrySite();return;}
         f.walk.look(hit.getLocation());
-        if (++aimed<3 || f.mc.player.isShiftKeyDown()) return;
-        var ray=f.mc.player.pick(f.mc.player.blockInteractionRange(),1,false);
-        if (!(ray instanceof BlockHitResult actual) || !actual.getBlockPos().equals(hit.getBlockPos()) ||
-                actual.getDirection()!=Direction.UP || !clear(site)) return;
+        if (++aimed<3) return;
+        var ray=player.pick(player.blockInteractionRange(),1,false);
+        if (!(ray instanceof BlockHitResult actual) || actual.getType()!=HitResult.Type.BLOCK ||
+                !actual.getBlockPos().equals(hit.getBlockPos()) || actual.getDirection()!=Direction.UP) return;
         transition(Phase.PLACE);
-        f.use(hit);
+        try {f.use(actual);} finally {releaseSneak();}
         if (f.cargo.inv.getItem(hot).isEmpty()) f.cargo.expected[hot]=ItemStack.EMPTY;
-        f.delay=4;
+        f.delay=5;
     }
     private void confirmPlace() {
         var state=f.level.getBlockState(site.pos());
@@ -199,10 +214,13 @@ final class BoxRun {
             if (item.isEmpty()) continue;
             if (!Catalog.id(item).equals(fetch.id)) {f.pause("原料盒混入其他物品");return;}
             int dest=f.cargo.destination(f.menu,item,1);
-            if (dest<0) {blocked="背包周转空间不足";break;}
+            if (dest<0) {
+                if (!f.extras.needsSpace()) blocked="背包周转空间不足";
+                break;
+            }
             int n=Math.min(left,Math.min(item.getCount(),Slots.capacity(f.menu.getSlot(dest),item)));
             f.cargo.move(f.mc,f.menu,i,dest,n,false);
-            add(f.take,fetch.id,-n);add(f.order.obtained,fetch.id,n);fetch.expected-=n;
+            add(f.take,fetch.id,-n);add(f.order.obtained,fetch.id,n);fetch.remaining-=n;
             manifest=Slots.container(f.menu);f.delay=2;return;
         }
         f.close();transition(Phase.VERIFY);
@@ -241,7 +259,8 @@ final class BoxRun {
     private void pickup() {
         int inv=f.cargo.pickup(kind,manifest);
         if (inv>=0) {
-            f.walk.stop();returned=f.cargo.inv.getItem(inv).copy();transition(Phase.RETURN);
+            f.walk.stop();returned=f.cargo.inv.getItem(inv).copy();
+            transition(manifest.stream().allMatch(ItemStack::isEmpty)?Phase.STORE_EMPTY:Phase.RETURN);
             if (pickup!=null && pickup.unexpectedPickup()) f.pause("原料盒来源变化，归还前请核对 · "+location());
             return;
         }
@@ -249,6 +268,11 @@ final class BoxRun {
         pickup.follow("原料盒");
         if (!f.paused && time>180) f.pause("尚未捡回原料盒 · "+location());
     }
+    boolean matchesEmpty(ItemStack stack) {
+        return ItemStack.matches(stack,returned) && Slots.boxMatches(stack,kind,manifest) &&
+                manifest.stream().allMatch(ItemStack::isEmpty);
+    }
+    void verifyEmpty() {transition(Phase.VERIFY_EMPTY);}
     private void restoreBox() {
         var a=f.open(source,Mode.NORMAL);
         if (a==Task.Access.WAIT) return;
@@ -262,13 +286,13 @@ final class BoxRun {
             f.cargo.move(f.mc,f.menu,Slots.playerSlot(f.menu,inv),originalSlot,1,false);
             f.cargo.boxSlot=-1; f.close(); transition(Phase.CONFIRM);return;
         }
-        if (!ItemStack.matches(current,returned) || !fetch.consistent()) {
+        if (!ItemStack.matches(current,returned) || !fetch.refreshSupply()) {
             f.pause("原料盒归位待核对 · "+location());return;
         }
         f.order.notes.add("原料盒已归位 · "+source.p()+" · 第 "+(originalSlot+1)+" 格 · 余量 "+
                 Slots.counts(manifest).getOrDefault(fetch.id,0));
         fetch.box=null;
-        fetch.update(fetch.expected,false);
+        fetch.update(fetch.remaining,false);
         if (!blocked.isBlank()) {f.close();f.pause(blocked+"，原料盒已归位");fetch.phase=CollectionRun.Phase.CHECK;return;}
         fetch.phase=CollectionRun.Phase.MOVE;
         f.checkpoint();

@@ -82,6 +82,7 @@ public final class AutoStock implements ClientModInitializer {
     static boolean active() {return task!=null && !task.finished;}
     static void start(Task next) {
         if (active()) throw new IllegalStateException("请先完成当前任务");
+        next.walk.beginTask();
         task=next; mode=null; first=null;
         Minecraft.getInstance().gui.setScreen(null);
         if (next instanceof Fulfill f)
@@ -127,7 +128,7 @@ public final class AutoStock implements ClientModInitializer {
             Node n=node(world,p);
             if (!supported(block,mode) || !intact(world,n)) throw new IllegalArgumentException("请瞄准"+mode.text+"容器");
             if (db.world.depot.machines.stream().anyMatch(m->n.has(m.box())))
-                throw new IllegalArgumentException("不能使用打包机的盒位");
+                throw new IllegalArgumentException("不能使用手动打包机的盒位");
             p=n.p();
         } else if (mode==Mode.ANVIL ? !(block instanceof AnvilBlock) :
                 block!=(mode==Mode.TABLE ? Blocks.CRAFTING_TABLE : Blocks.STONECUTTER))
@@ -145,6 +146,8 @@ public final class AutoStock implements ClientModInitializer {
     public static boolean borrowedBox(net.minecraft.core.BlockPos pos) {
         return task instanceof Fulfill f && f.fetch.box!=null && f.fetch.box.breaking(pos);
     }
+    public static boolean protectedTask() {return active() && !task.paused;}
+    public static boolean travelling() {return protectedTask() && task.walk.active();}
     public static boolean select(boolean left) {
         var mc=Minecraft.getInstance();
         if (!left && active() && task.meal.using()) return true;
@@ -160,7 +163,7 @@ public final class AutoStock implements ClientModInitializer {
         try {
             var p=looking(mc);
             Block block=world.getBlockState(p.pos()).getBlock();
-            if (mode==Mode.ROAD && block!=Blocks.SOUL_SOIL) throw new IllegalArgumentException("请选灵魂土路面");
+            if (mode==Mode.ROAD) p=SoulRoad.surface(mc,p);
             if (!left) {
                 if (mode==Mode.MACHINE && !(block instanceof ShulkerBoxBlock))
                     throw new IllegalArgumentException("请先选装货潜影盒");
@@ -225,8 +228,15 @@ public final class AutoStock implements ClientModInitializer {
         var p=Minecraft.getInstance().player;
         if (p!=null && p.containerMenu.containerId==id && (slot==0 || slot==1)) Slots.slotSerial++;
     }
-    public static void pickup(int id,int player) {
-        var local=Minecraft.getInstance().player;
-        if (local!=null && local.getId()==player) Slots.pickupId=id;
+    public static void pickup(int id,int player,int amount) {
+        var mc=Minecraft.getInstance();
+        if (!mc.isSameThread() || mc.player==null || mc.player.getId()!=player || !active() ||
+                !(task instanceof Fulfill f) || mc.level!=f.level || amount<=0) return;
+        if (mc.level.getEntity(id) instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+            var stack=drop.getItem();
+            if (stack.isEmpty()) return;
+            if (Catalog.box(stack)) Slots.pickupId=id;
+            if (!f.paused) f.extras.received(stack,amount);
+        }
     }
 }

@@ -67,6 +67,7 @@ final class Surplus {
         for (var e:counts.entrySet()) n+=Math.ceilDiv(e.getValue(),e.getKey().create().getMaxStackSize());
         return n;
     }
+    boolean reserved(Node node,int slot) {return parked.containsKey(new Place(node,slot));}
     private boolean select(boolean depositing) {
         if (target!=null) return true;
         var byDistance=Comparator.comparingDouble((Node n)->n.dist(f.mc.player.position()));
@@ -86,7 +87,7 @@ final class Surplus {
             if (!f.walk.near(e.getValue(),4)) searched.add(e.getKey());
             return false;
         }
-        f.pause("暂存余料需要存储区的空格，请腾空后继续");
+        f.pause("暂存余料需要储存区的空格，请腾空后继续");
         return false;
     }
     private boolean valid() {

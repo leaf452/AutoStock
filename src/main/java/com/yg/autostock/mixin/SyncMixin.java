@@ -17,8 +17,8 @@ abstract class SyncMixin {
     private void autostock$slot(ClientboundContainerSetSlotPacket p,CallbackInfo ci) {
         AutoStock.changed(p.getContainerId(),p.getSlot());
     }
-    @Inject(method="handleTakeItemEntity",at=@At("TAIL"))
+    @Inject(method="handleTakeItemEntity",at=@At("HEAD"))
     private void autostock$taken(ClientboundTakeItemEntityPacket p,CallbackInfo ci) {
-        AutoStock.pickup(p.getItemId(),p.getPlayerId());
+        AutoStock.pickup(p.getItemId(),p.getPlayerId(),p.getAmount());
     }
 }

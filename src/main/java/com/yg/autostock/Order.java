@@ -25,6 +25,23 @@ final class Order {
         boxed.forEach((id,n)->add(stored,id,n));
         boxed=Map.of();
     }
+    Ticket clearCompleted(Data db) {
+        if (!Preview.CUSTOM.equals(source) && !Preview.RENAME.equals(source)) return ticket;
+        var pending=new LinkedHashMap<>(ticket.lines());
+        pending.entrySet().removeIf(e->stored.getOrDefault(e.getKey(),0)>=e.getValue().target());
+        if (pending.size()==ticket.lines().size()) return ticket;
+        var list=Preview.CUSTOM.equals(source)?db.cfg.custom:db.cfg.renamed;
+        // Several named rows may share a single plain target after preview edits.
+        boolean changed=list.keySet().removeIf(id->{
+            String key=ticket.unrenamed().contains(id)?ContainerList.base(id):id;
+            return ticket.lines().containsKey(key) && !pending.containsKey(key);
+        });
+        if (changed) db.settings();
+        if (pending.isEmpty()) return null;
+        var plain=new HashSet<>(ticket.unrenamed());
+        plain.removeIf(id->!pending.containsKey(ContainerList.base(id)));
+        return new Ticket(Collections.unmodifiableMap(pending),ticket.ignored(),Set.copyOf(plain));
+    }
     Progress progress(String id,Map<String,Integer> loose) {
         Line l=ticket.lines().get(id);
         int in=stored.getOrDefault(id,0);
@@ -77,7 +94,7 @@ final class Order {
         lines.add("本单领取 · "+describe(obtained));
         lines.add("本单制作 · "+describe(crafted));
         if (!loose.isEmpty()) lines.add("背包散货 · "+describe(loose));
-        if (!staged.isEmpty()) lines.add("存储区暂存 · "+describe(staged));
+        if (!staged.isEmpty()) lines.add("储存区暂存 · "+describe(staged));
         if (!boxed.isEmpty()) lines.add("未入库盒 · "+describe(boxed));
         for (int i=0;i<boxes.size();i++) {
             Stored b=boxes.get(i);

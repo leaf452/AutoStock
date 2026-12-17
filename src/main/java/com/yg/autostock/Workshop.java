@@ -27,6 +27,7 @@ final class Workshop {
     private boolean detached;
     Workshop(Fulfill f) {this.f=f;}
     boolean confirming() {return phase==Phase.CONFIRM;}
+    boolean busy() {return phase!=Phase.OPEN;}
     void reset() {
         station=null;work=null;phase=Phase.OPEN;index=0;done=0;wait=0;selected=false;
         failed=null;grid=List.of();balance=null;outputStack=ItemStack.EMPTY;
@@ -99,11 +100,14 @@ final class Workshop {
     private boolean reconcile() {
         var inv=f.cargo.inventory();
         grid=snapshot();
-        if (!balance.same(observed(inv,grid))) {
+        var expected=f.extras.includingPickups(balance);
+        if (!expected.same(observed(inv,grid))) {
             if (++settling>100) f.pause("工作站与背包总量不符，请核对 "+station);
             return false;
         }
         if (returnCursor()) return false;
+        balance=expected;
+        f.extras.balanced();
         settling=0;
         if (!f.cargo.alignWorkshop(inv)) {
             if (grid.stream().allMatch(ItemStack::isEmpty)) {
@@ -199,7 +203,7 @@ final class Workshop {
     private void confirm() {
         var after=snapshot();
         var now=observed(f.cargo.inventory(),after);
-        int n=balance.applications(now,grid,outputStack,times);
+        int n=f.extras.includingPickups(balance).applications(now,grid,outputStack,times);
         if (n>=0 && returnCursor()) return;
         stable=n==previous?stable+1:1;
         previous=n;
@@ -213,6 +217,7 @@ final class Workshop {
         }
         done=n;
         Rules.add(f.order.crafted,work.recipe().result(),n*outputStack.getCount());
+        f.extras.balanced();
         balance=now;grid=after;phase=Phase.CLEAN;
     }
     private void reject(String why) {
@@ -228,6 +233,7 @@ final class Workshop {
             Slots.move(f.mc,f.menu,input(i),dest,n,false);
             grid=snapshot();f.delay=2;return;
         }
+        f.extras.tableCleared();
         if (failed!=null) {
             f.disabled.add(work.recipe().name());
             f.order.notes.add(Catalog.label(work.recipe().result())+" · "+failed+" · "+station);

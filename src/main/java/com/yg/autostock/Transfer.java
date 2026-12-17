@@ -58,7 +58,7 @@ final class Transfer {
             var check=new Warehouse();
             for (var a:wh.areas) {point(a.a());point(a.b());check.register(a);}
             for (var m:wh.machines) {
-                point(m.box());point(m.note());require(!m.box().equals(m.note()),"打包机坐标重叠");check.register(m);
+                point(m.box());point(m.note());require(!m.box().equals(m.note()),"手动打包机坐标重叠");check.register(m);
             }
             for (Mode m:Mode.values()) if (m.point()) wh.stations(m).forEach(Transfer::point);
             var ids=new HashSet<String>();

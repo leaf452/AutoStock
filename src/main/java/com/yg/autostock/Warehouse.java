@@ -10,8 +10,8 @@ import net.minecraft.world.phys.Vec3;
 
 final class Warehouse {
     enum Mode {
-        BULK("大宗物品"), NORMAL("普通物品"), MACHINE("盒子领取处"),
-        TABLE("工作台"), CUTTER("切石机"), STORE("备货盒子存储区"), FOOD("食物点"),
+        BULK("大宗物品"), NORMAL("普通物品"), MACHINE("手动打包机"),
+        TABLE("工作台"), CUTTER("切石机"), STORE("储存区"), FOOD("食物点"),
         ROAD("灵魂土道路"), ANVIL("铁砧"), XP("附魔之瓶");
         final String text;
         Mode(String text) { this.text=text; }

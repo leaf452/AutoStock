@@ -50,7 +50,8 @@ final class Rules {
     }
     record Request(String item, int count) {}
     record Line(int original, int extra, int target, String tier) {}
-    record Ticket(Map<String, Line> lines, Map<String, Integer> ignored) {
+    record Ticket(Map<String, Line> lines, Map<String, Integer> ignored, Set<String> unrenamed) {
+        Ticket(Map<String,Line> lines,Map<String,Integer> ignored) {this(lines,ignored,Set.of());}
         long count() { return lines.values().stream().mapToLong(Line::target).sum(); }
     }
     static List<Tier> defaults() {

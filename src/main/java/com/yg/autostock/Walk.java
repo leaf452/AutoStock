@@ -6,6 +6,7 @@ import baritone.api.pathing.goals.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.*;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.phys.*;
 import static com.yg.autostock.Warehouse.*;
 
@@ -13,6 +14,8 @@ import static com.yg.autostock.Warehouse.*;
 final class Walk {
     private final Minecraft mc;
     private final List<Runnable> restore=new ArrayList<>();
+    private final List<Runnable> enforce=new ArrayList<>();
+    private boolean taskScope;
     private IBaritone agent;
     private Goal goal;
     private Goal terminal;
@@ -27,6 +30,9 @@ final class Walk {
     private int groundFailures;
     private P pickupTarget;
     private boolean pursuingDrop;
+    private BlockPos pickupStand;
+    private Vec3 pickupProgress;
+    private int pickupStall;
     private final Set<BlockPos> triedPickup=new HashSet<>();
     void rejectStand(P p) {
         if (!p.equals(lastTarget)) excluded.clear();
@@ -41,19 +47,51 @@ final class Walk {
     private <V> void guard(Settings.Setting<V> setting, V value) {
         V prev=setting.value;
         restore.add(()->{ if (Objects.equals(setting.value,value)) setting.value=prev; });
+        enforce.add(()->{ if (!Objects.equals(setting.value,value)) setting.value=value; });
         setting.value=value;
     }
-    private void prepare() {
-        agent=BaritoneAPI.getProvider().getPrimaryBaritone();
+    private IBaritone available() {
+        var agent=BaritoneAPI.getProvider().getPrimaryBaritone();
         if (agent.getPathingBehavior().isPathing() || agent.getCustomGoalProcess().isActive()
                 || agent.getPathingControlManager().mostRecentInControl().filter(p->p.isActive() && !p.isTemporary()).isPresent())
             throw new IllegalStateException("Baritone 有其他任务，请先停止该任务");
+        return agent;
+    }
+    void beginTask() {
+        if (!taskScope) {
+            available();
+            restrict();
+            taskScope=true;
+        } else for (Runnable r:enforce) r.run();
+    }
+    void endTask() {
+        taskScope=false;
+        stop();
+    }
+    private void prepare() {
+        agent=available();
+        if (!taskScope) restrict();
+    }
+    private void restrict() {
         var cfg=BaritoneAPI.getSettings();
-        guard(cfg.allowBreak,false); guard(cfg.allowBreakAnyway,List.of()); guard(cfg.allowPlace,false);
-        guard(cfg.allowInventory,false); guard(cfg.allowWaterBucketFall,false); guard(cfg.autoTool,false);
-        guard(cfg.allowParkour,false); guard(cfg.allowParkourPlace,false); guard(cfg.rightClickContainerOnArrival,false);
-        // Baritone can steer every step without moving the visible camera every tick.
-        guard(cfg.freeLook,true);guard(cfg.allowSprint,true);
+        try {
+            guard(cfg.allowBreak,false);guard(cfg.allowBreakAnyway,List.of());guard(cfg.allowPlace,false);
+            guard(cfg.allowInventory,false);guard(cfg.allowWaterBucketFall,false);guard(cfg.autoTool,false);
+            guard(cfg.allowDownward,false);guard(cfg.walkWhileBreaking,false);
+            guard(cfg.allowParkour,false);guard(cfg.allowParkourAscend,false);guard(cfg.allowParkourPlace,false);
+            guard(cfg.allowPlaceInFluidsFlow,false);guard(cfg.allowPlaceInFluidsSource,false);
+            guard(cfg.assumeWalkOnWater,false);guard(cfg.assumeWalkOnLava,false);
+            guard(cfg.allowWalkOnMagmaBlocks,false);guard(cfg.allowOvershootDiagonalDescend,false);
+            guard(cfg.maxFallHeightNoWater,Math.min(2,cfg.maxFallHeightNoWater.value));
+            guard(cfg.rightClickContainerOnArrival,false);
+            guard(cfg.freeLook,true);guard(cfg.allowSprint,true);
+        } catch (RuntimeException | LinkageError failure) {
+            restoreSettings();throw failure;
+        }
+    }
+    private void restoreSettings() {
+        for (Runnable r:restore) r.run();
+        restore.clear();enforce.clear();
     }
     void stop() {
         try {
@@ -63,8 +101,8 @@ final class Walk {
                 agent.getInputOverrideHandler().clearAllKeys();
             }
         } finally {
-            for (Runnable r : restore) r.run();
-            restore.clear(); goal=terminal=null; road.clear(); agent=null; age=0; dest=null;
+            if (!taskScope) restoreSettings();
+            goal=terminal=null; road.clear(); agent=null; age=0; dest=null;
             turns=offCourse=0;
         }
     }
@@ -123,6 +161,7 @@ final class Walk {
     boolean near(P p, int radius) {
         return go(p, new GoalNear(p.pos(),radius));
     }
+    boolean stand(BlockPos p) {return go(P.of(p),new GoalBlock(p));}
     /** A drop can land on a replacement box, beside a wall or between block centres.
      * Pick a walkable position whose player pickup volume actually touches the entity. */
     boolean collect(P origin,net.minecraft.world.entity.item.ItemEntity drop) {
@@ -132,31 +171,41 @@ final class Walk {
         var player=mc.player;
         if (!target.equals(pickupTarget) || pursuingDrop!=visible) {
             stop();triedPickup.clear();pickupTarget=target;pursuingDrop=visible;
+            pickupStand=null;pickupProgress=null;pickupStall=0;
         }
         if (player.getBoundingBox().inflate(.92,.44,.92).intersects(item)) {
             if (active()) stop();
             return true;
         }
         if (active()) {
-            if (go(target,null)) return true;
-            triedPickup.add(player.blockPosition().immutable());
+            if (pickupProgress==null || player.position().distanceToSqr(pickupProgress)>.04) {
+                pickupProgress=player.position();pickupStall=0;
+            }
+            if (++pickupStall<=28 && go(target,null)) return true;
+            if (pickupStand!=null) triedPickup.add(pickupStand);
+            stop();
         }
         if (!mc.level.hasChunkAt(target.pos())) return near(target,2);
-        var spots=new ArrayList<Goal>();
+        pickupStand=null;
+        double best=Double.POSITIVE_INFINITY;
         var feet=player.blockPosition();
         for (var raw:BlockPos.betweenClosed(target.pos().offset(-1,-2,-1),target.pos().offset(1,1,1))) {
             var stand=raw.immutable();
-            if (stand.equals(feet) || triedPickup.contains(stand) || !mc.level.hasChunkAt(stand) ||
-                    !empty(stand) || !empty(stand.above()) || empty(stand.below())) continue;
-            Vec3 center=Vec3.atBottomCenterOf(stand);
+            if (stand.equals(feet) || triedPickup.contains(stand) || !mc.level.hasChunkAt(stand)) continue;
+            Vec3 center=standingPoint(stand);
+            if (center==null) continue;
             var contact=player.getBoundingBox().move(center.subtract(player.position())).inflate(.92,.44,.92);
-            if (contact.intersects(item)) spots.add(new GoalBlock(stand));
+            // Prefer the drop itself. Stopping beside a chest can leave a foot on its rim.
+            if (!contact.intersects(item)) continue;
+            double cost=center.distanceToSqr(item.getCenter())+(stand.equals(target.pos())?0:1);
+            if (cost<best) {best=cost;pickupStand=stand;}
         }
-        if (spots.isEmpty()) {
+        if (pickupStand==null) {
             triedPickup.clear();
             return false;
         }
-        return go(target,new GoalComposite(spots.toArray(Goal[]::new)));
+        pickupProgress=player.position();pickupStall=0;
+        return go(target,new GoalBlock(pickupStand));
     }
     boolean approach(Node n) {
         if (n.p().equals(dest)) {
@@ -174,8 +223,9 @@ final class Walk {
         boolean here=jumpFromHere(n)!=null;
         for (BlockPos candidate : BlockPos.betweenClosed(n.p().pos().offset(-5,-8,-5),n.p().pos().offset(5,3,5))) {
             if (excluded.contains(candidate) || candidate.equals(feet)) continue;
-            if (!mc.level.hasChunkAt(candidate) || !empty(candidate) || !empty(candidate.above()) || empty(candidate.below())) continue;
-            var base=Vec3.atBottomCenterOf(candidate);
+            if (!mc.level.hasChunkAt(candidate)) continue;
+            var base=standingPoint(candidate);
+            if (base==null) continue;
             Vec3 stand=base.add(0,player.getEyeHeight(),0);
             if (hit(n,stand)!=null) {
                 (candidate.getY()==feet.getY()?spots:fallback).add(new GoalBlock(candidate.immutable()));
@@ -192,6 +242,13 @@ final class Walk {
         if (jumpOnly && here) return true;
         if (jumpOnly) spots=jumps;
         return go(n.p(),spots.isEmpty() ? null : new GoalComposite(spots.toArray(Goal[]::new)));
+    }
+    private Vec3 standingPoint(BlockPos p) {
+        if (!empty(p.above()) || empty(p.below())) return null;
+        var state=mc.level.getBlockState(p);
+        var shape=state.getCollisionShape(mc.level,p);
+        if (shape.isEmpty()) return Vec3.atBottomCenterOf(p);
+        return state.getBlock() instanceof CarpetBlock?Vec3.atBottomCenterOf(p).add(0,shape.max(Direction.Axis.Y),0):null;
     }
     private boolean empty(BlockPos p) {
         return mc.level.getBlockState(p).getCollisionShape(mc.level,p).isEmpty();

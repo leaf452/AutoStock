@@ -52,6 +52,18 @@ final class Shipping {
         for (var slot : manifest) space+=Slots.room(slot,stack);
         return space;
     }
+    // Each ready type first fills compatible partial stacks, then claims shared empty slots.
+    int roomAfterReady(String target,ItemStack stack) {
+        int room=roomFor(stack);
+        for (var entry:f.ready.entrySet()) {
+            if (entry.getKey().equals(target)) {room-=entry.getValue();continue;}
+            var other=Catalog.stack(entry.getKey());
+            int count=entry.getValue();
+            for (var slot:manifest) if (!slot.isEmpty()) count-=Slots.room(slot,other);
+            if (count>0) room-=Math.ceilDiv(count,other.getMaxStackSize())*stack.getMaxStackSize();
+        }
+        return Math.max(0,room);
+    }
     boolean hasRoomForCargo() {
         for (int i=0;i<36;i++) {
             var s=f.cargo.inv.getItem(i);
@@ -61,7 +73,7 @@ final class Shipping {
     }
     void resume() {
         wait=0;
-        if (f.stage==Stage.STORE && store==null) {full.clear();searched.clear();}
+        if (store==null) {full.clear();searched.clear();}
         if (f.stage==Stage.LOAD && !loaded()) skipped.clear();
     }
     void check() {
@@ -75,13 +87,13 @@ final class Shipping {
         if (machine!=null) return true;
         machine=f.wh.machines.stream().filter(m->!skipped.contains(m))
                 .min(Comparator.comparingDouble(m->m.box().dist(f.mc.player.position()))).orElse(null);
-        if (machine==null) {f.pause("没有可用的空盒，请检查打包机");return false;}
+        if (machine==null) {f.pause("没有可用的空盒，请检查手动打包机");return false;}
         return true;
     }
     private void unavailable(String why) {
         if (f.menu!=null) f.close();
         if (loaded() || nextBox) {f.pause(why+" · "+machine.box());return;}
-        f.order.notes.add("跳过打包机 "+machine.box()+" · "+why);
+        f.order.notes.add("跳过手动打包机 "+machine.box()+" · "+why);
         skipped.add(machine); machine=null;
     }
     void load() {
@@ -89,7 +101,7 @@ final class Shipping {
         P p=machine.box();
         f.status=(verifyLoad?"复核装盒 · ":"混装 · ")+p;
         if (nextBox && f.level.hasChunkAt(p.pos()) && !(f.level.getBlockState(p.pos()).getBlock() instanceof ShulkerBoxBlock)) {
-            if (++wait>120) f.pause("打包机未补空盒 · "+p+"，不会重复触发");
+            if (++wait>120) f.pause("手动打包机未补空盒 · "+p+"，不会重复触发");
             return;
         }
         var access=f.open(new Node(p,null),Mode.MACHINE);
@@ -162,7 +174,7 @@ final class Shipping {
     }
     void pickup() {
         f.status="已推出待捡 · "+machine.box();
-        if (!pressed) throw new IllegalStateException("未确认打包机触发状态");
+        if (!pressed) throw new IllegalStateException("未确认手动打包机触发状态");
         int picked=f.cargo.pickup(kind,manifest);
         if (picked>=0) {
             f.walk.stop();
@@ -184,22 +196,23 @@ final class Shipping {
                 .min(Comparator.comparingDouble(n->n.dist(f.mc.player.position()))).orElse(null);
         if (store!=null) {f.walk.stop();return true;}
         for (var entry:found.unloaded.entrySet()) if (!searched.contains(entry.getKey())) {
-            f.status="前往存储区 · "+entry.getValue();
+            f.status="前往储存区 · "+entry.getValue();
             if (!f.walk.near(entry.getValue(),4)) searched.add(entry.getKey());
             return false;
         }
-        f.pause("存储区已满或不可用，盒子已保留，请腾空后继续");
+        f.pause("储存区已满或不可用，盒子已保留，请腾空后继续");
         return false;
     }
     private void nextStorage(String cause) {
-        f.order.notes.add("换存储容器 · "+store.p()+" · "+cause);
+        f.order.notes.add("换储存容器 · "+store.p()+" · "+cause);
         full.add(store.p()); store=null;
         if (f.menu!=null) f.close();
     }
-    void store() {
+    void store() {store(null);}
+    void store(BoxRun empty) {
         if (!findStorage()) return;
-        boolean verifying=f.stage==Stage.VERIFY;
-        f.status=(verifying?"复核入库 · ":"已捡待存 · ")+store.p();
+        boolean verifying=empty==null?f.stage==Stage.VERIFY:empty.phase==BoxRun.Phase.VERIFY_EMPTY;
+        f.status=(verifying?"复核入库 · ":empty==null?"已捡待存 · ":"存放空原料盒 · ")+store.p();
         var access=f.open(store,Mode.STORE);
         if (access==Task.Access.WAIT) return;
         if (access==Task.Access.FAILED) {
@@ -208,29 +221,50 @@ final class Shipping {
             return;
         }
         if (verifying) {
-            check();
+            if (!ItemStack.matches(f.menu.getSlot(storeSlot).getItem(),deposited)) {
+                f.pause("储存区目标槽位已变化，未重复放盒 · "+store.p());return;
+            }
             f.cargo.check();
-            f.order.deposit(store.p(),storeSlot);
-            f.surplus.afterDeposit();
+            if (empty!=null) {
+                f.order.notes.add("空原料盒入库 · 来自 "+empty.source.p()+" · "+store.p()+" 第 "+(storeSlot+1)+" 格");
+            } else {
+                f.order.deposit(store.p(),storeSlot);
+                f.surplus.afterDeposit();
+            }
             f.close();
             store=null;storeSlot=-1;
             full.clear();searched.clear();wait=0;
-            kind=ItemStack.EMPTY;deposited=ItemStack.EMPTY;
+            deposited=ItemStack.EMPTY;
+            if (empty!=null) {f.fetch.emptyStored();return;}
+            kind=ItemStack.EMPTY;
             manifest=List.of();pressed=false;nextBox=true;pickup=null;
-            f.stage=Stage.PLAN; f.checkpoint();return;
+            f.stage=Stage.PLAN; f.checkpoint();
+            var pending=f.order.clearCompleted(f.db);
+            if (f.order.source.equals(AutoStock.lastSource)) {
+                AutoStock.lastTicket=pending;
+                if (pending==null) AutoStock.lastSource="";
+            }
+            return;
         }
         int inv=f.cargo.boxSlot;
-        if (inv<0 || !Slots.boxMatches(f.cargo.inv.getItem(inv),kind,manifest))
+        if (inv<0 || !(empty==null?Slots.boxMatches(f.cargo.inv.getItem(inv),kind,manifest):
+                empty.matchesEmpty(f.cargo.inv.getItem(inv))))
             throw new IllegalStateException("未找到本单已捡盒，请检查背包");
         deposited=f.cargo.inv.getItem(inv).copy();
-        storeSlot=Slots.destination(f.menu,deposited,false,-1);
+        storeSlot=-1;
+        for (int i=0;i<f.menu.slots.size();i++) {
+            var slot=f.menu.getSlot(i);
+            if (!(slot.container instanceof net.minecraft.world.entity.player.Inventory) && slot.getItem().isEmpty()
+                    && !f.surplus.reserved(store,i) && Slots.capacity(slot,deposited)>0) {storeSlot=i;break;}
+        }
         if (storeSlot<0) {nextStorage("已满");return;}
         int src=Slots.playerSlot(f.menu,inv);
         f.cargo.move(f.mc,f.menu,src,storeSlot,1,false);
         if (!f.cargo.inv.getItem(inv).isEmpty() || !ItemStack.matches(f.menu.getSlot(storeSlot).getItem(),deposited))
             throw new IllegalStateException("入库结果需要核对 · "+store.p());
         f.cargo.boxSlot=-1;
-        f.stage=Stage.VERIFY;
+        if (empty==null) f.stage=Stage.VERIFY;
+        else empty.verifyEmpty();
         f.close();
         f.checkpoint();
     }

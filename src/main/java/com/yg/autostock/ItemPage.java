@@ -20,6 +20,7 @@ final class ItemPage extends Page {
     List<Catalog.Entry> pool=List.of(), filtered=List.of();
     Button prev,next;
     final Map<String,String> edits=new LinkedHashMap<>();
+    final Set<String> justAdded=new HashSet<>();
     ItemPage(Screen parent,Kind kind) {
         super(parent,kind.title);this.kind=kind;
         if (ordering()) (kind==Kind.RENAME?db.cfg.renamed:db.cfg.custom).forEach((id,v)->edits.put(id,v.toString()));
@@ -38,7 +39,7 @@ final class ItemPage extends Page {
         safe(()-> {save(); super.onClose();});
     }
     @Override void build() {
-        split=w/2;
+        split=kind==Kind.CUSTOM?Math.min(w-108,Math.max(285,w*3/5)):w/2;
         cols=Math.max(1,(w-split-15)/22);iconRows=Math.max(1,(b-62)/22);
         tile(7,32,split-11,b-35,TILE);
         tile(split+1,32,w-split-8,b-35,DARK);
@@ -64,20 +65,24 @@ final class ItemPage extends Page {
                 if (mode==kind) tile(pos,51,tab,2,TEAL);
             }
         } else label(12,39,split-21,heading,TEAL);
-        range(keys.size(),(b-58)/22);
+        boolean stacked=kind==Kind.CUSTOM && split<265;
+        int rowHeight=stacked?43:22;
+        range(keys.size(),(b-58)/rowHeight);
         if (keys.isEmpty()) label(12,64,split-20,kind==Kind.PICK?"在右侧搜索并点击物品":"暂无条目",SUB);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             String id=keys.get(i);
-            int t=55+22*(i%rows);
+            int t=55+rowHeight*(i%rows);
             icon(11,t+1,id);
             if (kind==Kind.CUSTOM) {
-                label(31,t+5,split-116,Catalog.label(id),WHITE);
-                input(split-80,t,49,edits.get(id),"数量",10,s->edits.put(id,s));
+                int controls=stacked?11:split-185;
+                label(31,t+5,(stacked?split-28:controls)-34,Catalog.label(id),WHITE);
+                quantity(controls,stacked?t+20:t,stacked?split-21:154,id,edits.get(id),
+                        ()->justAdded.contains(id),s->{justAdded.remove(id);edits.put(id,s);});
             } else if (kind==Kind.RENAME) {
                 button(30,t,split-61,19,Catalog.label(id)+" × "+edits.get(id),()->show(new RenameEntry(this,id,true)));
             } else label(31,t+5,split-65,Catalog.label(id),WHITE);
             btn(split-28,t,19,"×",()->{
-                if (ordering()) edits.remove(id);
+                if (ordering()) {edits.remove(id);justAdded.remove(id);}
                 else if (kind==Kind.IGNORE) db.cfg.ignore.remove(id);
                 else if (kind==Kind.NO_CRAFT) db.cfg.noCraft.remove(id);
                 save();refresh();
@@ -103,7 +108,9 @@ final class ItemPage extends Page {
         search=input(split+5,35,w-split-15,query,"中文、拼音、首字母或 ID",100,s->{query=s;gridPage=0;filter();});
         prev=btn(split+4,b,21,"‹",()->change(-1));
         next=btn(w-30,b,21,"›",()->change(1));
-        if (kind==Kind.CUSTOM) {
+        boolean makeToOrder=kind==Kind.CUSTOM || (kind==Kind.ADD && parent instanceof Preview preview &&
+                Preview.CUSTOM.equals(preview.source));
+        if (makeToOrder) {
             var recipes=AutoStock.recipes().recipes;
             pool=Catalog.items.values().stream().filter(e->recipes.containsKey(e.id()) &&
                     e.icon().getItem().canFitInsideContainerItems() && !db.cfg.noCraft.contains(e.id()) &&
@@ -113,12 +120,12 @@ final class ItemPage extends Page {
         else pool=new ArrayList<>(Catalog.items.values());
         filter();
         hint=switch(kind) {
-            case CUSTOM -> "仅显示可合成或切石的成品 · 按填写数量备货";
+            case CUSTOM -> "成品现场合成或切石 · 缺料计入缺口";
             case RENAME -> "铁砧 "+wh.anvils.size()+"  ·  附魔之瓶点 "+wh.bottles.size()+"  ·  "+edits.size()+" 项";
             case IGNORE -> "仅过滤备货目标，配方所需原料仍可领取";
-            case NO_CRAFT -> "成品和中间材料均只取现货，缺货时不合成、不切石";
+            case NO_CRAFT -> "普通下单不接这些成品 · 作原料时只取现货";
             case PICK -> "搜索后点图标返回";
-            case ADD -> "本次预览  ·  按实际数量";
+            case ADD -> makeToOrder?"普通下单  ·  仅添加可现场制作的成品":"本次预览  ·  按实际数量";
         };
     }
     private void filter() {
@@ -148,6 +155,7 @@ final class ItemPage extends Page {
             case RENAME -> {show(new RenameEntry(this,id,false));return;}
             case CUSTOM -> {
                 int n=edits.containsKey(id)?number(edits.get(id),false):0;
+                if (n==0) justAdded.add(id);else justAdded.remove(id);
                 edits.put(id,Integer.toString(Math.addExact(n,1)));
                 page=new ArrayList<>(edits.keySet()).indexOf(id)/rows;
             }
@@ -214,11 +222,13 @@ final class Preview extends Page {
     Ticket edited() {
         var out=new LinkedHashMap<String,Line>();
         var ignore=new LinkedHashMap<>(ticket.ignored());
+        var unrenamed=new HashSet<String>();
         hidden.forEach(ignore::remove);
         amounts.forEach((id,value)->{
             int n=number(value,true);
             if (n==0) return;
             String key=plain.contains(id)?ContainerList.base(id):id;
+            if (RENAME.equals(source) && !key.equals(id)) unrenamed.add(id);
             var original=ticket.lines().get(id);
             var prev=out.get(key);
             int total=Math.addExact(prev==null?0:prev.target(),n);
@@ -226,7 +236,8 @@ final class Preview extends Page {
             if (prev==null && original!=null && original.target()==n) out.put(key,original);
             else out.put(key,new Line(base,total-base,total,"手动调整"));
         });
-        return new Ticket(Collections.unmodifiableMap(out),Collections.unmodifiableMap(ignore));
+        for (String id:ticket.unrenamed()) if (out.containsKey(ContainerList.base(id))) unrenamed.add(id);
+        return new Ticket(Collections.unmodifiableMap(out),Collections.unmodifiableMap(ignore),Set.copyOf(unrenamed));
     }
     private void remember() {
         AutoStock.lastTicket=edited();AutoStock.lastSource=source;
@@ -244,10 +255,11 @@ final class Preview extends Page {
             String id=ids.get(i);var line=ticket.lines().get(id);
             int t=50+(i%rows)*22;
             tile(8,t,w-16,21,i%2==0?TILE:DARK);
-            boolean stockOnly=db.cfg.noCraft.contains(ContainerList.base(id));
+            boolean noCraft=db.cfg.noCraft.contains(ContainerList.base(id));
+            String restriction=noCraft?(CUSTOM.equals(source)?"§6[禁合成] §f":"§6[现货] §f"):"";
             boolean enabled=amounts.containsKey(id);
             icon(10,t+2,id);
-            label(30,t+6,modeX-34,(stockOnly?"§6[现货] §f":"")+Catalog.label(id),enabled?WHITE:SUB);
+            label(30,t+6,modeX-34,restriction+Catalog.label(id),enabled?WHITE:SUB);
             if (enabled) {
                 label(rawX,t+6,43,line==null?"新增":String.valueOf(line.original()),SUB);
                 if (!ContainerList.name(id).isEmpty()) button(modeX,t+1,54,18,plain.contains(id)?"不改名":"§b改名",()->{
@@ -281,8 +293,8 @@ final class Preview extends Page {
         hint="已忽略 "+(ids.size()-amounts.size())+" 种";
         if (!amounts.isEmpty()) {
             List<String> missing=new ArrayList<>();
-            if (wh.machines.isEmpty()) missing.add("盒子领取处");
-            if (wh.areas.stream().noneMatch(a->a.mode()==Warehouse.Mode.STORE)) missing.add("备货盒子存储区");
+            if (wh.machines.isEmpty()) missing.add("手动打包机");
+            if (wh.areas.stream().noneMatch(a->a.mode()==Warehouse.Mode.STORE)) missing.add("储存区");
             boolean needTable=false,needCut=false;
             var recipes=AutoStock.recipes().recipes;
             if (named && wh.anvils.isEmpty() && amounts.keySet().stream().anyMatch(k->!plain.contains(k) && k.contains("|"))) missing.add("铁砧");
@@ -292,7 +304,7 @@ final class Preview extends Page {
                 var s=wh.byItem(id);
                 int target;
                 try {target=number(entry.getValue(),true);} catch (IllegalArgumentException ex) {continue;}
-                if (s!=null && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=target)) continue;
+                if (CUSTOM.equals(source) ? target==0 : s!=null && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=target)) continue;
                 var r=recipes.getOrDefault(id,List.of());
                 if (r.isEmpty()) continue;
                 boolean table=r.stream().anyMatch(v->v.tool()==Planner.Tool.TABLE);

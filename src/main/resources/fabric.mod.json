@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "autostock",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "name": "AutoStock 自动备货",
   "description": "登记仓库，扫描货位，按投影或清单取料、合成、打包并入库。",
   "environment": "client",

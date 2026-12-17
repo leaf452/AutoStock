@@ -47,6 +47,8 @@ abstract class Task {
     void onResume() {}
     void onEnd() {}
     boolean canEatNow() {return true;}
+    boolean beforeStep() {return true;}
+    boolean betweenMenus() {return pending==null && menu==null;}
     void beforeMeal() {}
     String info() {return status;}
     boolean ownsScreen() {
@@ -55,6 +57,7 @@ abstract class Task {
     }
     void run() {
         if (finished || paused || mc.isPaused()) return;
+        walk.beginTask();
         if (mc.level!=level || mc.player==null || !mc.player.isAlive() || mc.player.isSpectator()) {
             pause("玩家状态或世界已改变"); return;
         }
@@ -75,6 +78,7 @@ abstract class Task {
             landing=false;
         }
         if (meal.active()) {meal.run();return;}
+        if (!beforeStep()) return;
         if (pending==null && menu==null && canEatNow() && meal.due()) {
             beforeMeal();walk.stop();resetAccess();meal.start();return;
         }
@@ -86,7 +90,7 @@ abstract class Task {
         if (finished) return;
         paused=true; reason=why;
         meal.release();
-        walk.stop();
+        walk.endTask();
         checkpoint();
         if (mc.player!=null) mc.player.sendSystemMessage(Component.literal("§e[自动备货] 已暂停 · "+why));
     }
@@ -98,11 +102,12 @@ abstract class Task {
         if (menu!=null && menu!=mc.player.containerMenu && !lostMenu())
             throw new IllegalStateException("上次操作未核实，请检查 "+position());
         if (!meal.active()) onResume();
+        walk.beginTask();
         paused=false; reason=""; resetAim();
     }
     void finish(String summary) {
         meal.release();
-        walk.stop();
+        walk.endTask();
         status=summary; finished=true; paused=false;
         onEnd();
         if (mc.player!=null) mc.player.sendSystemMessage(Component.literal("§b[自动备货] §f"+summary));
@@ -111,7 +116,7 @@ abstract class Task {
         if (menu!=null && mc.player!=null && mc.player.containerMenu==menu && menu.getCarried().isEmpty()) close();
         finish("任务已停止 · 请按记录核对货物");
     }
-    void stopWorld() { meal.release();walk.stop(); paused=true; reason="已离开世界，请核对物品"; checkpoint(); }
+    void stopWorld() { meal.release();walk.endTask(); paused=true; reason="已离开世界，请核对物品"; checkpoint(); }
     void resetAccess() {
         nearTarget=null;nearTicks=0;
         menu=null; pending=null; wanted=null; waiting=0; resetAim(); walk.stop();walk.clearRetries();

@@ -40,6 +40,7 @@ final class Planner {
     private final Map<String, Preference> preferences;
     private final Set<String> disabled;
     private final Set<String> noCraft;
+    private String excludedSource;
     private int budget;
     private String issue;
     private int causeDepth;
@@ -82,13 +83,20 @@ final class Planner {
         this.preferences=preferences; this.disabled=disabled; this.noCraft=noCraft;
     }
     Batch plan(String id, int need, Map<String,Integer> loose) {
+        return plan(id,need,loose,false);
+    }
+    Batch plan(String id, int need, Map<String,Integer> loose,boolean craftTarget) {
+        excludedSource=craftTarget?id:null;
         issue=""; causeDepth=-1; budget=25000;
         State s = new State(loose);
         int n = pull(s, id, need, new LinkedHashSet<>(),Set.of());
         return new Batch(n, s.take, s.make, s.bag, n == need ? "" : issue);
     }
+    private Source source(String id) {
+        return id.equals(excludedSource)?null:sources.get(id);
+    }
     private int remaining(String id, State s) {
-        Source src = sources.get(id);
+        Source src = source(id);
         return src == null ? 0 : Math.max(0, src.usable()-s.take.getOrDefault(id,0));
     }
     private void fail(int depth, String why) {
@@ -102,7 +110,7 @@ final class Planner {
         int result = Math.min(need, s.bag.getOrDefault(id,0));
         add(s.bag, id, -result);
         if (result == need) return result;
-        Source src = sources.get(id);
+        Source src = source(id);
         if (src != null) {
             int count = Math.min(need-result, remaining(id,s));
             add(s.take, id, count);
@@ -114,7 +122,8 @@ final class Planner {
             }
         }
         if (noCraft.contains(id)) {
-            fail(chain.size()+1, id+" · 不合成列表，仅可取现货，库存不足");
+            fail(chain.size()+1, id+(id.equals(excludedSource)?" · 不合成列表，无法制作":
+                    " · 不合成列表，仅可取现货，库存不足"));
             return result;
         }
         if (chain.size() >= 24 || !chain.add(id)) {
@@ -128,7 +137,8 @@ final class Planner {
             boolean applies = !ranked && pref != null && list.stream().anyMatch(r -> r.allows(pref.item()));
             var enabled=ranked?pref.enabled():List.<String>of();
             if (ranked && enabled.isEmpty()) {
-                fail(chain.size()+1,id+" · 所有合成路线已禁用，仅可取现货");
+                fail(chain.size()+1,id+(id.equals(excludedSource)?" · 所有合成路线已禁用":
+                        " · 所有合成路线已禁用，仅可取现货"));
                 return result;
             }
             Set<String> excluded=protectedItems;
@@ -230,7 +240,7 @@ final class Planner {
             var alternates=r.slots.get(group.getFirst());
             // A stocked choice must cover the entire application. Do not top up a
             // partial shelf via a cutter. Unstocked intermediates can still be made.
-            boolean whole=count>1 && alternates.size()>1 && alternates.stream().anyMatch(sources::containsKey);
+            boolean whole=count>1 && alternates.size()>1 && alternates.stream().anyMatch(id->source(id)!=null);
             if (pref==null || !pref.ranked()) options.sort(Comparator.<String>comparingInt(id -> pref!=null && id.equals(pref.item()) ? 0 : 1)
                     .thenComparingInt(id -> a.bag.containsKey(id) ? 0 : 1)
                     .thenComparingInt(id -> remaining(id,a)>0 ? 0 : 1)

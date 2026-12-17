@@ -6,8 +6,7 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.*;
 import net.minecraft.world.item.ItemStack;
 
-/** Each player slot has a protected floor and a separate expected state. No ambient pickup
- * is credited to the job except a single, previously absent, verified output box. */
+/** The protected floor includes personal items and verified drops awaiting separate storage. */
 final class Cargo {
     final Inventory inv;
     final ItemStack[] original=new ItemStack[36], expected=new ItemStack[36];
@@ -48,9 +47,29 @@ final class Cargo {
         if (n<0) throw new IllegalStateException("原有物品发生变化 · 背包第 "+(i+1)+" 格");
         return n;
     }
+    boolean matchesExpected() {
+        for (int i=0;i<36;i++) if (!ItemStack.matches(inv.getItem(i),expected[i])) return false;
+        return true;
+    }
     void check() {
         for (int i=0;i<36;i++) if (!ItemStack.matches(inv.getItem(i),expected[i]))
             throw new IllegalStateException("背包第 "+(i+1)+" 格与记录不符，请核对后继续");
+    }
+    void protectPickup(int i,int amount) {
+        var stack=inv.getItem(i);
+        if (i==boxSlot || amount<=0 || delta(expected[i],stack)!=amount || delta(original[i],stack)<amount)
+            throw new IllegalStateException("拾取数量有变化，请核对背包");
+        original[i]=stack.copyWithCount(original[i].getCount()+amount);
+        expected[i]=stack.copy();
+    }
+    void depositPickup(Minecraft mc,AbstractContainerMenu menu,int i,int dest,int amount) {
+        check();
+        if (i==boxSlot || amount<=0 || original[i].getCount()<amount || !Slots.same(original[i],inv.getItem(i)))
+            throw new IllegalStateException("杂物槽位有变化，未转存");
+        Slots.move(mc,menu,Slots.playerSlot(menu,i),dest,amount,false);
+        original[i]=original[i].copyWithCount(original[i].getCount()-amount);
+        expected[i]=inv.getItem(i).copy();
+        check();
     }
     List<ItemStack> inventory() {
         var list=new ArrayList<ItemStack>(36);
@@ -117,7 +136,7 @@ final class Cargo {
             var live=inv.getItem(i);
             if (!ItemStack.matches(live,expected[i])) {
                 if (found<0 && expected[i].isEmpty() && live.getCount()==1 && Slots.boxMatches(live,kind,content)) found=i;
-                else throw new IllegalStateException("有额外拾取或背包变化，请检查第 "+(i+1)+" 格");
+                else throw new IllegalStateException("无法核实背包变化，请检查第 "+(i+1)+" 格");
             }
         }
         if (found>=0) {

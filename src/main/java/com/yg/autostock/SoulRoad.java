@@ -5,15 +5,24 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.phys.Vec3;
 import static com.yg.autostock.Warehouse.*;
 
 final class SoulRoad {
     private record Link(BlockPos at,double cost,Link prev) {}
+    static P surface(Minecraft mc,P clicked) {
+        var pos=clicked.pos();
+        if (mc.level.getBlockState(pos).getBlock() instanceof CarpetBlock) pos=pos.below();
+        if (!mc.level.getBlockState(pos).is(Blocks.SOUL_SOIL))
+            throw new IllegalArgumentException("请选灵魂土或其上方的地毯");
+        return P.of(pos);
+    }
     static boolean open(Minecraft mc,BlockPos feet) {
         var w=mc.level;
-        return w.hasChunkAt(feet) && w.getBlockState(feet.below()).is(Blocks.SOUL_SOIL)
-                && w.getBlockState(feet).isAir() && w.getBlockState(feet.above()).isAir();
+        if (!w.hasChunkAt(feet) || !w.getBlockState(feet.below()).is(Blocks.SOUL_SOIL)) return false;
+        var cover=w.getBlockState(feet);
+        return (cover.isAir() || cover.getBlock() instanceof CarpetBlock) && w.getBlockState(feet.above()).isAir();
     }
     static List<BlockPos> find(Minecraft mc,P target) {
         if (AutoStock.db==null || AutoStock.db.world==null) return List.of();

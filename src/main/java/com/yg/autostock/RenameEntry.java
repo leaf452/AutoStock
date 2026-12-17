@@ -9,10 +9,12 @@ final class RenameEntry extends Page {
     private final String previous,id;
     String name,quantity;
     private EditBox field;
+    private boolean fresh;
     RenameEntry(ItemPage order,String key,boolean edit) {
         super(order,edit?"编辑改名物品":"添加改名物品");
         this.order=order;previous=edit?key:null;id=ContainerList.base(key);
         name=ContainerList.name(key);quantity=edit?order.edits.get(key):"1";
+        fresh=!edit;
     }
     @Override int maxHeight() {return 174;}
     @Override protected void setInitialFocus() {if (field!=null) setInitialFocus(field);}
@@ -21,8 +23,7 @@ final class RenameEntry extends Page {
         label(12,67,"新名称",SUB);
         field=input(64,62,w-78,name,"物品名称",AnvilMenu.MAX_NAME_LENGTH,v->name=v);
         label(12,95,"改名数量",SUB);
-        input(64,90,95,quantity,"数量",10,v->quantity=v);
-        label(168,95,w-182,"每组最多 "+Catalog.size(id)+" 件",SUB);
+        quantity(64,90,Math.min(w-78,230),id,quantity,()->fresh,v->{fresh=false;quantity=v;});
         btn(12,b,(w-28)/2,"取消",this::onClose);
         btn(16+(w-28)/2,b,(w-28)/2,previous==null?"添加":"保存",this::commit);
         hint="铁砧 "+wh.anvils.size()+"  ·  附魔之瓶点 "+wh.bottles.size()+"  ·  经验 "+minecraft.player.experienceLevel+" 级";

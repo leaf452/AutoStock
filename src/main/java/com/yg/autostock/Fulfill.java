@@ -28,6 +28,7 @@ final class Fulfill extends Task {
     final Workshop workshop;
     final AnvilRun anvil;
     final Surplus surplus;
+    final ExtraDrops extras;
     boolean craftedBatch;
     private boolean rescanRequested;
     private List<ItemStack> observedBag=List.of();
@@ -45,7 +46,7 @@ final class Fulfill extends Task {
         super(mc,data);
         if (ticket.lines().isEmpty()) throw new IllegalArgumentException("没有需要备货的物品");
         if (wh.machines.isEmpty() || wh.areas.stream().noneMatch(a->a.mode()==Mode.STORE))
-            throw new IllegalArgumentException("请先登记盒子领取处和备货盒子存储区");
+            throw new IllegalArgumentException("请先登记手动打包机和储存区");
         if (mc.player.containerMenu!=mc.player.inventoryMenu || !mc.player.containerMenu.getCarried().isEmpty())
             throw new IllegalArgumentException("请先关闭容器并清空光标");
         cargo=new Cargo(mc.player.getInventory());
@@ -62,9 +63,11 @@ final class Fulfill extends Task {
         workshop=new Workshop(this);
         anvil=new AnvilRun(this);
         surplus=new Surplus(this);
+        extras=new ExtraDrops(this);
         checkpoint();
     }
     @Override String info() {return status+" · 待入库 "+order.toStore();}
+    @Override boolean beforeStep() {return rescanRequested || extras.beforeStep();}
     @Override boolean canEatNow() {
         return !rescanRequested && fetch.box==null && cargo.boxSlot<0 && (stage==Stage.PLAN ||
                 stage==Stage.TAKE && fetch.phase==CollectionRun.Phase.OPEN ||
@@ -100,6 +103,7 @@ final class Fulfill extends Task {
     }
     @Override void onResume() {
         if (rescanRequested) return;
+        if (extras.running()) {cargo.check();extras.resume();return;}
         if (stage==Stage.ANVIL) {anvil.resume();return;}
         if (stage==Stage.CRAFT) workshop.resume();
         else if (stage!=Stage.PICKUP && !retrieving()) cargo.check();
@@ -118,6 +122,7 @@ final class Fulfill extends Task {
         }
         if (active!=mc.player.inventoryMenu) mc.player.closeContainer();
         resetAccess();stableBag=0;observedBag=List.of();
+        walk.beginTask();
         rescanRequested=true;paused=false;reason="";
         delay=6;status="等待背包同步";
     }
@@ -141,6 +146,7 @@ final class Fulfill extends Task {
             step.totals().forEach((k,n)->claim.merge(k,n,Math::max));
             claim.merge(step.recipe().result(),step.times()*step.recipe().yield(),Math::max);
         }
+        extras.rescan();
         ship.rescan();
         cargo.rescan(claim);
         var available=cargo.loose();
@@ -166,11 +172,12 @@ final class Fulfill extends Task {
                 stage==Stage.STORE || stage==Stage.VERIFY || stage==Stage.EJECT) {
             checkpoint();return;
         }
-        if (stage==Stage.TAKE && fetch.shelf!=null && fetch.expected>=0) fetch.update(fetch.expected,false);
+        if (stage==Stage.TAKE && fetch.shelf!=null && fetch.remaining>=0) fetch.update(fetch.remaining,false);
         craftedBatch=false;
         replan();
     }
     @Override boolean lostMenu() {
+        if (extras.running()) {resetAccess();delay=4;return true;}
         if (stage==Stage.ANVIL) {
             if (anvil.detached()) return true;
             resetAccess();stableBag=0;observedBag=List.of();rescanRequested=true;delay=6;return true;
@@ -230,12 +237,18 @@ final class Fulfill extends Task {
         stage=Stage.PLAN; product=""; amount=0;
         checkpoint();
     }
+    void deliverReady() {
+        if (ship.hasRoomForCargo()) stage=Stage.LOAD;
+        else if (ship.loaded()) stage=Stage.EJECT;
+        else pause("余料无法装入当前盒，请检查物品");
+    }
     private void plan() {
         status="核对库存与配方";
         if (anvil.repair()) return;
-        if (!ready.isEmpty() && ship.hasRoomForCargo()) {stage=Stage.LOAD; return;}
-        if (!ready.isEmpty() && ship.loaded()) {stage=Stage.EJECT;return;}
-        if (surplus.flush(false)) return;
+        if (!ready.isEmpty() && (closing || !ship.hasRoomForCargo() || surplus.stacks()>=27)) {
+            deliverReady();return;
+        }
+        if (ready.isEmpty() && surplus.flush(false)) return;
         var available=unreserved();
         var spare=surplus.available();
         var planner=planner(spare);
@@ -251,6 +264,13 @@ final class Fulfill extends Task {
             }
             pending=true;
             if (ship.roomFor(icon)==0) continue;
+            if (!ready.isEmpty()) {
+                // Retain finished goods in the bag while planning another independent item.
+                // A rename can split a stack and needs its own anvil/XP working space.
+                if (cargo.named.contains(item)) continue;
+                need=Math.min(need,ship.roomAfterReady(item,icon));
+                if (need<=0) continue;
+            }
             String raw=ContainerList.base(item);
             if (!raw.equals(item)) {
                 if (available.getOrDefault(item,0)>0) {
@@ -262,8 +282,10 @@ final class Fulfill extends Task {
                 }
                 need=Math.min(need,icon.getMaxStackSize());
             }
-            Batch b=space.largest(planner,raw,need,available);
+            boolean craftTarget=Preview.CUSTOM.equals(order.source) && raw.equals(item);
+            Batch b=space.largest(planner,raw,need,available,craftTarget);
             if (b==null) {
+                if (!ready.isEmpty()) continue;
                 if (ship.loaded()) { stage=Stage.EJECT; return; }
                 pause("背包周转空间不足 · "+Catalog.label(item)+"，请检查背包");return;
             }
@@ -288,6 +310,7 @@ final class Fulfill extends Task {
             craftedBatch=!make.isEmpty();
             advance();return;
         }
+        if (!ready.isEmpty()) {deliverReady();return;}
         // No as-yet unallocated target fits. Collect remaining task materials only at the end.
         pending=order.ticket.lines().keySet().stream().anyMatch(k->!order.issues.containsKey(k) && order.need(k,ready)>0);
         if (!pending) {

@@ -18,6 +18,13 @@ final class CraftBalance {
         if (!s.isEmpty() && n!=0) counts.merge(key(s),n,Integer::sum);
     }
     boolean same(CraftBalance other) {return counts.equals(other.counts);}
+    CraftBalance plus(Map<ItemStackTemplate,Integer> picked) {
+        if (picked.isEmpty()) return this;
+        var result=new CraftBalance(List.of(),List.of());
+        result.counts.putAll(counts);
+        picked.forEach((key,n)->result.counts.merge(key,n,Integer::sum));
+        return result;
+    }
     int count(ItemStack s) {return counts.getOrDefault(key(s),0);}
     /** Returns -1 until *all* changes correspond to the same integral number of crafts. */
     int applications(CraftBalance now,List<ItemStack> inputs,ItemStack output,int limit) {

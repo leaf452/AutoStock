@@ -16,29 +16,33 @@ final class CollectionRun {
     enum Phase { OPEN, MOVE, CHECK, REFILL }
     Phase phase=Phase.OPEN;
     long emptySince;
-    int expected=-1;
+    int remaining=-1;
     boolean observedGone;
     CollectionRun(Fulfill f) { this.f=f; }
-    void reset() {shelf=null;phase=Phase.OPEN;emptySince=0;observedGone=false;expected=-1;}
+    void reset() {shelf=null;phase=Phase.OPEN;emptySince=0;observedGone=false;remaining=-1;}
     void resume() {
         if (box!=null) {box.resume();return;}
         if (phase==Phase.REFILL) emptySince=System.nanoTime();
-        if (phase==Phase.MOVE && f.menu!=null && !consistent())
-            throw new IllegalStateException("请核对供货容器 "+shelf.node().p());
+        if (phase==Phase.MOVE && f.menu!=null && !refreshSupply())
+            throw new IllegalStateException("供货物品不符 · "+shelf.node().p());
     }
     boolean lost() {
         f.resetAccess();
         if (box!=null) {f.delay=4;return true;}
         if (shelf==null) return false;
-        if (phase==Phase.MOVE && expected==0 && bulk()) {afterEmpty();return true;}
+        if (phase==Phase.MOVE && remaining==0 && bulk()) {afterEmpty();return true;}
         if (phase==Phase.MOVE) phase=Phase.CHECK;
         f.delay=3;
         return true;
     }
     private boolean bulk() {return shelf.mode()==Mode.BULK;}
-    boolean consistent() {
+    // Hoppers and other players can change the shelf. Only verified transfers count toward the order.
+    boolean refreshSupply() {
         var counts=Slots.supply(Slots.container(f.menu),shelf.mode());
-        return counts.size()<=1 && (counts.isEmpty() || counts.containsKey(id)) && counts.getOrDefault(id,0)==expected;
+        if (counts.size()>1 || !counts.isEmpty() && !counts.containsKey(id)) return false;
+        remaining=counts.getOrDefault(id,0);
+        if (remaining>0) {emptySince=0;observedGone=false;}
+        return true;
     }
     private void fail(String why) {
         String reason=why+" · "+shelf.node().p();
@@ -48,7 +52,15 @@ final class CollectionRun {
         f.replan();
     }
     private void complete() {
-        f.take.remove(id); reset(); f.advance();
+        f.take.remove(id); reset();
+        if (f.product.isEmpty()) f.replan(); else f.advance();
+    }
+    void emptyStored() {
+        box=null;
+        update(remaining,false);
+        if (f.take.getOrDefault(id,0)>0) phase=Phase.CHECK;
+        else complete();
+        f.checkpoint();
     }
     private void afterEmpty() {
         if (f.menu!=null) f.close();
@@ -100,39 +112,32 @@ final class CollectionRun {
                 }
                 fail(f.error);return;
             }
-            var counts=Slots.supply(Slots.container(f.menu),shelf.mode());
-            if (counts.size()>1 || !counts.isEmpty() && !counts.containsKey(id)) {
-                f.wh.warn(shelf.node(),"供货物品不符"); f.db.save();fail("供货物品不符");return;
-            }
-            int live=counts.getOrDefault(id,0);
-            if (phase==Phase.CHECK) {
-                if (live!=expected) {
-                    f.order.notes.add("货位复核数量变化 · "+shelf.node().p()+" · 现有 "+live);
-                    if (live>expected) { f.pause("取货后数量不符，请核对 "+shelf.node().p());return; }
-                }
-                update(live,false);f.close();
-                if (f.take.getOrDefault(id,0)>0) f.replan(); else complete();
-                return;
-            }
-            if (bulk() && live==0) {
+        }
+        if (!refreshSupply()) {
+            if (phase==Phase.MOVE) {f.pause("供货物品不符 · "+shelf.node().p());return;}
+            f.wh.warn(shelf.node(),"供货物品不符"); f.db.save();fail("供货物品不符");return;
+        }
+        int left=f.take.getOrDefault(id,0);
+        if (phase==Phase.CHECK && (left==0 || remaining==0 || f.extras.needsSpace())) {
+            update(remaining,false);f.close();
+            if (left>0) f.replan(); else complete();
+            return;
+        }
+        if (phase!=Phase.MOVE) {
+            if (bulk() && remaining==0) {
                 if (emptySince==0) {fail("打开时为空盒，未确认取空");return;}
                 f.close();
                 if ((System.nanoTime()-emptySince)/1_000_000>=f.refillMillis) outage();
                 else {f.delay=5;phase=Phase.REFILL;}
                 return;
             }
-            update(live,false); expected=live;
-            emptySince=0;observedGone=false;
-            if (f.take.getOrDefault(id,0)==0) {f.close();complete();return;}
-            if (live==0) {f.replan();return;}
+            update(remaining,false);
+            if (left==0) {f.close();complete();return;}
+            if (remaining==0) {f.replan();return;}
             phase=Phase.MOVE;
         }
-        if (!consistent()) {
-            f.pause("供货容器在取料时发生变化 · "+shelf.node().p()); return;
-        }
-        int left=f.take.getOrDefault(id,0);
-        if (bulk() && expected==0) {afterEmpty();return;}
-        if (left==0 || expected==0) {
+        if (bulk() && remaining==0) {afterEmpty();return;}
+        if (left==0 || remaining==0 || f.extras.needsSpace()) {
             f.close(); phase=Phase.CHECK;
             return;
         }
@@ -150,12 +155,17 @@ final class CollectionRun {
             if (dest<0) {f.pause("领取 "+Catalog.label(id)+" 时背包周转空间不足");return;}
             int n=Math.min(left,Math.min(src.getCount(),Slots.capacity(f.menu.getSlot(dest),src)));
             f.cargo.move(f.mc,f.menu,i,dest,n,false);
-            expected-=n; add(f.take,id,-n);add(f.order.obtained,id,n);
-            if (expected==0 && bulk()) emptySince=System.nanoTime();
+            remaining-=n; add(f.take,id,-n);add(f.order.obtained,id,n);
+            if (remaining==0 && bulk()) emptySince=System.nanoTime();
             f.delay=2;
             return;
         }
-        if (boxed>=0) {box=new BoxRun(this,boxed);f.checkpoint();return;}
+        if (boxed>=0) {
+            if (!f.ready.isEmpty() && f.cargo.free()<3) {
+                f.replan();f.deliverReady();return;
+            }
+            box=new BoxRun(this,boxed);f.checkpoint();return;
+        }
         f.pause("槽位发生变化，请复核 "+shelf.node().p());
     }
 }

@@ -25,11 +25,11 @@ final class TransferPage extends Page {
     }
     private void summary(int t,Warehouse target) {
         label(13,t,w-28,"普通 "+target.stocked().filter(s->s.mode()==Mode.NORMAL).count()+
-                "   大宗 "+target.stocked().filter(s->s.mode()==Mode.BULK).count()+"   打包机 "+target.machines.size()+
+                "   大宗 "+target.stocked().filter(s->s.mode()==Mode.BULK).count()+"   手动打包机 "+target.machines.size()+
                 "   道路 "+target.areas.stream().filter(a->a.mode()==Mode.ROAD).count(),WHITE);
         label(13,t+16,w-28,"工作台 "+target.tables.size()+"   切石机 "+target.cutters.size()+
                 "   铁砧 "+target.anvils.size()+"   食物点 "+target.food.size()+"   附魔之瓶 "+target.bottles.size()+
-                "   存储区 "+target.areas.stream().filter(a->a.mode()==Mode.STORE).count(),SUB);
+                "   储存区 "+target.areas.stream().filter(a->a.mode()==Mode.STORE).count(),SUB);
     }
     @Override void build() {
         if (pending!=null) {

@@ -19,11 +19,14 @@ final class BatchSpace {
     // null means that even a single complete operation cannot fit. A zero-sized plan
     // still carries the planner's reason for a missing material or unavailable recipe.
     Batch largest(Planner planner,String target,int need,Map<String,Integer> loose) {
+        return largest(planner,target,need,loose,false);
+    }
+    Batch largest(Planner planner,String target,int need,Map<String,Integer> loose,boolean craftTarget) {
         ItemStack output=item(target);
         int capacity=-output.getMaxStackSize();
         for (var protectedStack:floor) capacity+=Slots.room(protectedStack,output);
         int high=Math.min(need,Math.max(1,capacity));
-        Batch attempt=planner.plan(target,high,loose);
+        Batch attempt=planner.plan(target,high,loose,craftTarget);
         if (attempt.produced()==0) return attempt;
         Batch full=schedule(attempt,loose);
         if (full!=null) return full;
@@ -32,7 +35,7 @@ final class BatchSpace {
         Batch best=null;
         while (low<=high) {
             int n=(low+high)>>>1;
-            attempt=planner.plan(target,n,loose);
+            attempt=planner.plan(target,n,loose,craftTarget);
             Batch candidate=attempt.produced()==0?null:schedule(attempt,loose);
             if (candidate!=null) {
                 best=candidate;

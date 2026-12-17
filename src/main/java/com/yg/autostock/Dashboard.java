@@ -12,7 +12,7 @@ final class Dashboard extends Page {
     @Override void build() {
         int g=(w-24)/3, inner=w-16;
         String state=active()?"已暂停 · "+task.reason:task!=null?task.status:
-                "仓库  "+wh.stocked().count()+" 货位   "+wh.machines.size()+" 打包机   "+(wh.tables.size()+wh.cutters.size())+" 工作站";
+                "仓库  "+wh.stocked().count()+" 货位   "+wh.machines.size()+" 手动打包机   "+(wh.tables.size()+wh.cutters.size())+" 工作站";
         tile(8,32,inner,33,TILE);
         boolean recover=active() && task instanceof Fulfill && task.paused;
         int detailWidth=inner-(recover?165:93);
@@ -133,7 +133,7 @@ final class Records extends Page {
         list=new ArrayList<>();
         for (var a:wh.areas) if (!scanning || a.mode().supply()) list.add(new Row(a.toString(),()->wh.areas.remove(a),a));
         if (!scanning) {
-            for (var m:wh.machines) list.add(new Row("装盒 "+m.box()+"  →  音符盒 "+m.note(),()->wh.machines.remove(m),null));
+            for (var m:wh.machines) list.add(new Row("手动打包机 "+m.box()+"  →  音符盒 "+m.note(),()->wh.machines.remove(m),null));
             for (var mode: List.of(Mode.TABLE,Mode.CUTTER,Mode.ANVIL,Mode.FOOD,Mode.XP)) for (var p:wh.stations(mode))
                 list.add(new Row(mode.text+"  "+p,()->wh.stations(mode).remove(p),null));
             var section=parent instanceof Stockroom shelf?shelf.section:Mode.NORMAL;
