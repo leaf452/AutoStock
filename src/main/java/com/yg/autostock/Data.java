@@ -20,6 +20,7 @@ final class Data {
         List<Rules.Tier> tiers=Rules.defaults();
         Map<String,Rules.Preference> choices=new LinkedHashMap<>();
         Map<String,Integer> custom=new LinkedHashMap<>();
+        Map<String,Integer> renamed=new LinkedHashMap<>();
         int refillMillis=3000;
     }
     static final class World {

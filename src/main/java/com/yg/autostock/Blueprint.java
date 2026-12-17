@@ -27,10 +27,19 @@ abstract class Blueprint {
         if (!Files.isRegularFile(this.path) ||
                 !path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".litematic"))
             throw new IOException("请选择 .litematic 文件");
-        digest=Data.hash(Files.readAllBytes(this.path));
+        digest=digest(this.path);
+    }
+    private static String digest(Path file) throws IOException {
+        try {
+            var hash=java.security.MessageDigest.getInstance("SHA-256");
+            try (var in=new java.security.DigestInputStream(Files.newInputStream(file),hash)) {
+                in.transferTo(OutputStream.nullOutputStream());
+            }
+            return HexFormat.of().formatHex(hash.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {throw new IllegalStateException(e);}
     }
     void checkFile() throws IOException {
-        if (!digest.equals(Data.hash(Files.readAllBytes(path)))) throw new IOException("文件已修改，请重新选择投影");
+        if (!digest.equals(digest(path))) throw new IOException("文件已修改，请重新选择投影");
     }
     List<Snapshot> records(Data db) {
         return db.world.progress.stream().filter(s->s.digest.equals(digest) && s.dimension.equals(db.dimension)).toList();

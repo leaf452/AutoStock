@@ -11,7 +11,7 @@ import static com.yg.autostock.Planner.*;
 
 /** Each branch is driven by one client tick. No sleeps on the render thread. */
 final class Fulfill extends Task {
-    enum Stage { PLAN, TAKE, CRAFT, STASH, RETRIEVE, LOAD, EJECT, PICKUP, STORE, VERIFY }
+    enum Stage { PLAN, TAKE, CRAFT, ANVIL, STASH, RETRIEVE, LOAD, EJECT, PICKUP, STORE, VERIFY }
     Stage stage=Stage.PLAN;
     final Order order;
     final Cargo cargo;
@@ -26,6 +26,7 @@ final class Fulfill extends Task {
     final Shipping ship;
     final CollectionRun fetch;
     final Workshop workshop;
+    final AnvilRun anvil;
     final Surplus surplus;
     boolean craftedBatch;
     private boolean rescanRequested;
@@ -48,6 +49,7 @@ final class Fulfill extends Task {
         if (mc.player.containerMenu!=mc.player.inventoryMenu || !mc.player.containerMenu.getCarried().isEmpty())
             throw new IllegalArgumentException("请先关闭容器并清空光标");
         cargo=new Cargo(mc.player.getInventory());
+        cargo.named=ticket.lines().keySet().stream().filter(k->k.indexOf('|')>=0).collect(java.util.stream.Collectors.toSet());
         if (cargo.free()<2) throw new IllegalArgumentException("请至少留出一个周转格和一个捡盒空位");
         order=new Order(ticket,source);
         reportPath=db.folder.resolve("reports").resolve(order.stamp+".txt");
@@ -58,6 +60,7 @@ final class Fulfill extends Task {
         ship=new Shipping(this);
         fetch=new CollectionRun(this);
         workshop=new Workshop(this);
+        anvil=new AnvilRun(this);
         surplus=new Surplus(this);
         checkpoint();
     }
@@ -97,6 +100,7 @@ final class Fulfill extends Task {
     }
     @Override void onResume() {
         if (rescanRequested) return;
+        if (stage==Stage.ANVIL) {anvil.resume();return;}
         if (stage==Stage.CRAFT) workshop.resume();
         else if (stage!=Stage.PICKUP && !retrieving()) cargo.check();
         if (stage==Stage.LOAD || stage==Stage.VERIFY || stage==Stage.STORE) ship.check();
@@ -127,7 +131,10 @@ final class Fulfill extends Task {
         Map<String,Integer> claim=new LinkedHashMap<>();
         for (String id:order.ticket.lines().keySet()) {
             int need=order.need(id,Map.of());
-            if (need>0) claim.put(id,need);
+            if (need>0) {
+                claim.put(id,need);
+                if (cargo.named.contains(id)) claim.merge(ContainerList.base(id),need,Math::max);
+            }
         }
         take.forEach((k,n)->claim.merge(k,n,Math::max));
         for (var step:make) {
@@ -149,6 +156,7 @@ final class Fulfill extends Task {
         rescanRequested=false;observedBag=List.of();closing=false;
         surplus.resume();
         surplus.cancelReuse();
+        if (fetch.box==null && anvil.afterRescan()) {checkpoint();return;}
         if (fetch.box!=null) {
             // Return the borrowed physical box first. Never abandon it at the work site.
             take.clear();make.clear();product="";amount=0;craftedBatch=false;
@@ -163,6 +171,10 @@ final class Fulfill extends Task {
         replan();
     }
     @Override boolean lostMenu() {
+        if (stage==Stage.ANVIL) {
+            if (anvil.detached()) return true;
+            resetAccess();stableBag=0;observedBag=List.of();rescanRequested=true;delay=6;return true;
+        }
         if (stage==Stage.TAKE && fetch.lost()) return true;
         if (stage==Stage.CRAFT) return workshop.detached();
         if (stage==Stage.LOAD || stage==Stage.STORE || stage==Stage.VERIFY || stage==Stage.STASH || stage==Stage.RETRIEVE) {
@@ -177,6 +189,7 @@ final class Fulfill extends Task {
             case PLAN -> plan();
             case TAKE -> fetch.run();
             case CRAFT -> workshop.run();
+            case ANVIL -> anvil.run();
             case STASH, RETRIEVE -> surplus.run();
             case LOAD -> ship.load();
             case EJECT -> ship.eject();
@@ -211,6 +224,7 @@ final class Fulfill extends Task {
         return available;
     }
     void replan() {
+        anvil.reset();
         if (menu!=null) close(); else resetAccess();
         take.clear(); make.clear(); fetch.reset(); workshop.reset();
         stage=Stage.PLAN; product=""; amount=0;
@@ -218,6 +232,7 @@ final class Fulfill extends Task {
     }
     private void plan() {
         status="核对库存与配方";
+        if (anvil.repair()) return;
         if (!ready.isEmpty() && ship.hasRoomForCargo()) {stage=Stage.LOAD; return;}
         if (!ready.isEmpty() && ship.loaded()) {stage=Stage.EJECT;return;}
         if (surplus.flush(false)) return;
@@ -236,7 +251,18 @@ final class Fulfill extends Task {
             }
             pending=true;
             if (ship.roomFor(icon)==0) continue;
-            Batch b=space.largest(planner,item,need,available);
+            String raw=ContainerList.base(item);
+            if (!raw.equals(item)) {
+                if (available.getOrDefault(item,0)>0) {
+                    add(ready,item,Math.min(need,available.get(item)));return;
+                }
+                if (!anvil.preflight(item)) {
+                    if (stage!=Stage.PLAN) return;
+                    continue;
+                }
+                need=Math.min(need,icon.getMaxStackSize());
+            }
+            Batch b=space.largest(planner,raw,need,available);
             if (b==null) {
                 if (ship.loaded()) { stage=Stage.EJECT; return; }
                 pause("背包周转空间不足 · "+Catalog.label(item)+"，请检查背包");return;
@@ -248,7 +274,7 @@ final class Fulfill extends Task {
                     if (separator>0) msg=Catalog.label(msg.substring(0,separator))+msg.substring(separator);
                 }
                 if (msg.contains("没有可用工作站")) {
-                    boolean needsTable=book.recipes.getOrDefault(item,List.of()).stream().anyMatch(r->r.tool()==Tool.TABLE);
+                    boolean needsTable=book.recipes.getOrDefault(raw,List.of()).stream().anyMatch(r->r.tool()==Tool.TABLE);
                     if (needsTable && wh.tables.isEmpty()) msg="缺少工作台 · 在首页选「工作台」后右键登记";
                     else if (!needsTable && wh.cutters.isEmpty()) msg="缺少切石机 · 在首页选「切石机」后右键登记";
                 }
@@ -278,6 +304,13 @@ final class Fulfill extends Task {
     void advance() {
         if (!take.isEmpty()) {stage=Stage.TAKE; return;}
         if (!make.isEmpty()) {stage=Stage.CRAFT; return;}
+        if (anvil.taken()) return;
+        if (cargo.named.contains(product) && unreserved().getOrDefault(product,0)<amount) {
+            if (unreserved().getOrDefault(ContainerList.base(product),0)+unreserved().getOrDefault(product,0)<amount) {
+                pause("待改名物品数量不符 · "+Catalog.label(product));return;
+            }
+            anvil.start();return;
+        }
         if (unreserved().getOrDefault(product,0)<amount) {
             pause("成品核对失败 · "+Catalog.label(product)); return;
         }

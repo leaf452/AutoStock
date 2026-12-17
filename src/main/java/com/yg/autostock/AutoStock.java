@@ -123,13 +123,14 @@ public final class AutoStock implements ClientModInitializer {
         if (mode==null || !mode.point()) return;
         var p=looking(mc);
         Block block=world.getBlockState(p.pos()).getBlock();
-        if (mode==Mode.FOOD) {
+        if (mode==Mode.FOOD || mode==Mode.XP) {
             Node n=node(world,p);
-            if (!supported(block,mode) || !intact(world,n)) throw new IllegalArgumentException("请瞄准食物容器");
+            if (!supported(block,mode) || !intact(world,n)) throw new IllegalArgumentException("请瞄准"+mode.text+"容器");
             if (db.world.depot.machines.stream().anyMatch(m->n.has(m.box())))
                 throw new IllegalArgumentException("不能使用打包机的盒位");
             p=n.p();
-        } else if (block!=(mode==Mode.TABLE ? Blocks.CRAFTING_TABLE : Blocks.STONECUTTER))
+        } else if (mode==Mode.ANVIL ? !(block instanceof AnvilBlock) :
+                block!=(mode==Mode.TABLE ? Blocks.CRAFTING_TABLE : Blocks.STONECUTTER))
             throw new IllegalArgumentException("请瞄准"+mode.text);
         var list=db.world.depot.stations(mode);
         if (!list.contains(p)) list.add(p);
@@ -159,6 +160,7 @@ public final class AutoStock implements ClientModInitializer {
         try {
             var p=looking(mc);
             Block block=world.getBlockState(p.pos()).getBlock();
+            if (mode==Mode.ROAD && block!=Blocks.SOUL_SOIL) throw new IllegalArgumentException("请选灵魂土路面");
             if (!left) {
                 if (mode==Mode.MACHINE && !(block instanceof ShulkerBoxBlock))
                     throw new IllegalArgumentException("请先选装货潜影盒");

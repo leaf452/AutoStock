@@ -30,7 +30,7 @@ final class Order {
         int in=stored.getOrDefault(id,0);
         int pending=boxed.getOrDefault(id,0)+staged.getOrDefault(id,0)+loose.getOrDefault(id,0);
         int missing=Math.max(0,l.target()-in-pending);
-        int base=Math.max(0,l.original()-in-pending);
+        int base=Math.max(0,Math.min(l.target(),l.original())-in-pending);
         return new Progress(in,pending,missing,base,missing-base);
     }
     int need(String id, Map<String,Integer> ready) {return progress(id,ready).missing;}
@@ -58,7 +58,7 @@ final class Order {
         for (var e : ticket.lines().entrySet()) {
             var l=e.getValue(); String id=e.getKey();
             Progress p=progress(id,loose);
-            lines.add(Catalog.label(id)+"    "+l.original()+" + "+l.extra()+" = "+l.target()+"    "+
+            lines.add(Catalog.label(id)+"    "+l.original()+(l.extra()<0?" - ":" + ")+Math.abs(l.extra())+" = "+l.target()+"    "+
                     p.stored+" / "+p.transit+" / "+p.missing);
             if (p.transit>0) lines.add("  已备未入库 "+p.transit);
             if (p.missing>0) lines.add("  "+(p.baseShort>0?"原始需求缺 "+p.baseShort+

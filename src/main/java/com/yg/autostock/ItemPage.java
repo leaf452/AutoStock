@@ -9,7 +9,7 @@ import static com.yg.autostock.Rules.*;
 
 final class ItemPage extends Page {
     enum Kind {
-        CUSTOM("下单"), IGNORE("备货忽略物品"), NO_CRAFT("不合成列表"), PICK("选择预览物品");
+        CUSTOM("下单"), RENAME("下单"), IGNORE("备货忽略物品"), NO_CRAFT("不合成列表"), PICK("选择预览物品"), ADD("添加备货物品");
         final String title;
         Kind(String title){this.title=title;}
     }
@@ -22,13 +22,15 @@ final class ItemPage extends Page {
     final Map<String,String> edits=new LinkedHashMap<>();
     ItemPage(Screen parent,Kind kind) {
         super(parent,kind.title);this.kind=kind;
-        db.cfg.custom.forEach((id,v)->edits.put(id,v.toString()));
+        if (ordering()) (kind==Kind.RENAME?db.cfg.renamed:db.cfg.custom).forEach((id,v)->edits.put(id,v.toString()));
     }
+    private boolean ordering() {return kind==Kind.CUSTOM || kind==Kind.RENAME;}
     void save() {
-        if (kind==Kind.CUSTOM) {
+        if (ordering()) {
             Map<String,Integer> copy=new LinkedHashMap<>();
             edits.forEach((id,s)->copy.put(id,number(s,false)));
-            db.cfg.custom=copy;
+            if (kind==Kind.RENAME) db.cfg.renamed=copy;
+            else db.cfg.custom=copy;
         }
         db.settings();
     }
@@ -41,17 +43,27 @@ final class ItemPage extends Page {
         tile(7,32,split-11,b-35,TILE);
         tile(split+1,32,w-split-8,b-35,DARK);
         List<String> keys=switch(kind) {
-            case CUSTOM -> new ArrayList<>(edits.keySet());
+            case CUSTOM, RENAME -> new ArrayList<>(edits.keySet());
             case IGNORE -> new ArrayList<>(db.cfg.ignore);
             case NO_CRAFT -> new ArrayList<>(db.cfg.noCraft);
-            case PICK -> new ArrayList<>();
+            case PICK, ADD -> new ArrayList<>();
         };
         String heading=switch(kind) {
-            case CUSTOM -> "成品 × 数量"; case IGNORE -> "已忽略 · 点右侧添加";
+            case CUSTOM, RENAME -> ""; case IGNORE -> "已忽略 · 点右侧添加";
             case NO_CRAFT -> "仅取现货 · "+keys.size()+" 种";
             case PICK -> "选择物品预览阈值";
+            case ADD -> "本次备货";
         };
-        label(12,39,split-21,heading,TEAL);
+        if (ordering()) {
+            int tab=(split-18)/2;
+            for (Kind mode:List.of(Kind.CUSTOM,Kind.RENAME)) {
+                int pos=mode==Kind.CUSTOM?10:12+tab;
+                button(pos,33,tab,18,(mode==kind?"§b":"")+(mode==Kind.CUSTOM?"普通下单":"改名下单"),()->{
+                    if (mode!=kind) {save();show(new ItemPage(parent,mode));}
+                });
+                if (mode==kind) tile(pos,51,tab,2,TEAL);
+            }
+        } else label(12,39,split-21,heading,TEAL);
         range(keys.size(),(b-58)/22);
         if (keys.isEmpty()) label(12,64,split-20,kind==Kind.PICK?"在右侧搜索并点击物品":"暂无条目",SUB);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
@@ -61,20 +73,23 @@ final class ItemPage extends Page {
             if (kind==Kind.CUSTOM) {
                 label(31,t+5,split-116,Catalog.label(id),WHITE);
                 input(split-80,t,49,edits.get(id),"数量",10,s->edits.put(id,s));
+            } else if (kind==Kind.RENAME) {
+                button(30,t,split-61,19,Catalog.label(id)+" × "+edits.get(id),()->show(new RenameEntry(this,id,true)));
             } else label(31,t+5,split-65,Catalog.label(id),WHITE);
             btn(split-28,t,19,"×",()->{
-                if (kind==Kind.CUSTOM) edits.remove(id);
+                if (ordering()) edits.remove(id);
                 else if (kind==Kind.IGNORE) db.cfg.ignore.remove(id);
                 else if (kind==Kind.NO_CRAFT) db.cfg.noCraft.remove(id);
                 save();refresh();
             });
         }
-        if (kind!=Kind.PICK) pager(8,b);
-        if (kind==Kind.CUSTOM) {
+        if (kind!=Kind.PICK && kind!=Kind.ADD) pager(8,b);
+        if (ordering()) {
             btn(99,b,split-103,"预览",()->{
                 save();
                 if (edits.isEmpty()) throw new IllegalArgumentException("请先从右边添加物品");
-                Preview.open(this,db.cfg.custom,Preview.CUSTOM);
+                if (kind==Kind.RENAME) Preview.open(this,db.cfg.renamed,Preview.RENAME);
+                else Preview.open(this,db.cfg.custom,Preview.CUSTOM);
             });
         } else if (kind==Kind.IGNORE) {
             btn(99,b,split-103,"默认",()->show(new Confirm(this,"恢复默认忽略所有潜影盒，清空自定义忽略项？",()->{
@@ -93,13 +108,17 @@ final class ItemPage extends Page {
             pool=Catalog.items.values().stream().filter(e->recipes.containsKey(e.id()) &&
                     e.icon().getItem().canFitInsideContainerItems() && !db.cfg.noCraft.contains(e.id()) &&
                     !db.cfg.ignore.contains(e.id())).toList();
-        } else pool=new ArrayList<>(Catalog.items.values());
+        } else if (kind==Kind.ADD || kind==Kind.RENAME) pool=Catalog.items.values().stream().filter(e->
+                e.icon().getItem().canFitInsideContainerItems() && !db.cfg.ignore.contains(e.id())).toList();
+        else pool=new ArrayList<>(Catalog.items.values());
         filter();
         hint=switch(kind) {
             case CUSTOM -> "仅显示可合成或切石的成品 · 按填写数量备货";
+            case RENAME -> "铁砧 "+wh.anvils.size()+"  ·  附魔之瓶点 "+wh.bottles.size()+"  ·  "+edits.size()+" 项";
             case IGNORE -> "仅过滤备货目标，配方所需原料仍可领取";
             case NO_CRAFT -> "成品和中间材料均只取现货，缺货时不合成、不切石";
             case PICK -> "搜索后点图标返回";
+            case ADD -> "本次预览  ·  按实际数量";
         };
     }
     private void filter() {
@@ -124,7 +143,9 @@ final class ItemPage extends Page {
     }
     private void pick(String id) {
         switch(kind) {
+            case ADD -> {((Preview)parent).append(id);show(parent);return;}
             case PICK -> {((TierPage)parent).preview=id;show(parent);return;}
+            case RENAME -> {show(new RenameEntry(this,id,false));return;}
             case CUSTOM -> {
                 int n=edits.containsKey(id)?number(edits.get(id),false):0;
                 edits.put(id,Integer.toString(Math.addExact(n,1)));
@@ -153,6 +174,7 @@ final class ItemPage extends Page {
             var e=filtered.get(index);
             int a=x+split+5+(i%cols)*22,t=y+59+(i/cols)*22;
             boolean selected=kind==Kind.IGNORE && db.cfg.ignore.contains(e.id()) || kind==Kind.CUSTOM && edits.containsKey(e.id())
+                    || kind==Kind.RENAME && edits.keySet().stream().anyMatch(k->ContainerList.base(k).equals(e.id()))
                     || kind==Kind.NO_CRAFT && db.cfg.noCraft.contains(e.id());
             g.fill(a,t,a+21,t+21,index==hit ? 0xff45776d : selected ? 0xff235f54 : TILE);
             g.item(e.icon(),a+3,t+3);
@@ -164,60 +186,114 @@ final class ItemPage extends Page {
 }
 
 final class Preview extends Page {
-    static final String CUSTOM="自定义清单";
+    static final String CUSTOM="自定义清单", RENAME="改名下单", CONTENTS="容器 · ";
     final Ticket ticket;
     final String source;
+    final LinkedHashMap<String,String> amounts=new LinkedHashMap<>();
+    final Set<String> plain=new LinkedHashSet<>();
+    final Set<String> hidden=new HashSet<>();
+    final boolean contents;
     static void open(Screen parent, Map<String,Integer> map,String source) {
         var cfg=AutoStock.db.cfg;
         var requests=map.entrySet().stream().map(e->new Request(e.getKey(),e.getValue())).toList();
-        var ticket=prepare(requests,Catalog::size,cfg.ignore,CUSTOM.equals(source)?List.of():cfg.tiers);
+        var ticket=prepare(requests,Catalog::size,cfg.ignore,CUSTOM.equals(source) || RENAME.equals(source) ||
+                source.startsWith(CONTENTS)?List.of():cfg.tiers);
         AutoStock.lastTicket=ticket;AutoStock.lastSource=source;
         net.minecraft.client.Minecraft.getInstance().gui.setScreen(new Preview(parent,ticket,source));
     }
-    Preview(Screen parent,Ticket ticket,String source) {super(parent,"备货预览  /  "+source);this.ticket=ticket;this.source=source;}
+    Preview(Screen parent,Ticket ticket,String source) {
+        super(parent,"备货预览  /  "+source);this.ticket=ticket;this.source=source;
+        contents=source.startsWith(CONTENTS);
+        ticket.lines().forEach((k,v)->amounts.put(k,Integer.toString(v.target())));
+    }
+    void append(String id) {
+        int old=amounts.containsKey(id)?number(amounts.get(id),true):0;
+        amounts.put(id,Integer.toString(Math.addExact(old,1)));
+        page=new ArrayList<>(amounts.keySet()).indexOf(id)/rows;
+    }
+    Ticket edited() {
+        var out=new LinkedHashMap<String,Line>();
+        var ignore=new LinkedHashMap<>(ticket.ignored());
+        hidden.forEach(ignore::remove);
+        amounts.forEach((id,value)->{
+            int n=number(value,true);
+            if (n==0) return;
+            String key=plain.contains(id)?ContainerList.base(id):id;
+            var original=ticket.lines().get(id);
+            var prev=out.get(key);
+            int total=Math.addExact(prev==null?0:prev.target(),n);
+            int base=Math.addExact(prev==null?0:prev.original(),original==null?n:original.original());
+            if (prev==null && original!=null && original.target()==n) out.put(key,original);
+            else out.put(key,new Line(base,total-base,total,"手动调整"));
+        });
+        return new Ticket(Collections.unmodifiableMap(out),Collections.unmodifiableMap(ignore));
+    }
+    private void remember() {
+        AutoStock.lastTicket=edited();AutoStock.lastSource=source;
+    }
+    @Override public void onClose() {safe(()->{remember();super.onClose();});}
     @Override void build() {
-        var ids=new ArrayList<>(ticket.lines().keySet());
-        ids.addAll(ticket.ignored().keySet());
-        int n=(w-12)/6;
-        boolean custom=CUSTOM.equals(source);
-        label(13,36,"物品",SUB);
-        if (!custom) {label(3*n,36,"原始",SUB);label(4*n,36,"追加",SUB);}
-        label(5*n,36,custom?"数量":"目标",TEAL);
-        range(ids.size(),(b-68)/20);
+        List<String> ids=new ArrayList<>(amounts.keySet());
+        for (var id:ticket.ignored().keySet()) if (!hidden.contains(id)) ids.add(id);
+        boolean named=amounts.keySet().stream().anyMatch(id->!ContainerList.name(id).isEmpty());
+        int amountX=w-103,rawX=amountX-46,modeX=rawX-(named?60:0);
+        label(12,37,"物品",SUB);label(rawX,37,"原始",SUB);label(amountX,37,"目标",TEAL);
+        if (named) label(modeX,37,"名称",SUB);
+        range(ids.size(),(b-68)/22);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             String id=ids.get(i);var line=ticket.lines().get(id);
-            int t=50+(i%rows)*20;
-            tile(8,t,w-16,19,i%2==0?TILE:DARK);
-            boolean stockOnly=line!=null && db.cfg.noCraft.contains(id);
-            icon(10,t+1,id);label(30,t+5,3*n-34,(stockOnly?"§6[仅现货] §f":"")+Catalog.label(id),line==null?SUB:WHITE);
-            if (line!=null) {
-                if (!custom) {
-                    label(3*n,t+5,n-3,""+line.original(),WHITE);
-                    label(4*n,t+5,n-3,"+"+line.extra(),GOLD);
-                }
-                label(5*n,t+5,n-3,""+line.target(),TEAL);
+            int t=50+(i%rows)*22;
+            tile(8,t,w-16,21,i%2==0?TILE:DARK);
+            boolean stockOnly=db.cfg.noCraft.contains(ContainerList.base(id));
+            boolean enabled=amounts.containsKey(id);
+            icon(10,t+2,id);
+            label(30,t+6,modeX-34,(stockOnly?"§6[现货] §f":"")+Catalog.label(id),enabled?WHITE:SUB);
+            if (enabled) {
+                label(rawX,t+6,43,line==null?"新增":String.valueOf(line.original()),SUB);
+                if (!ContainerList.name(id).isEmpty()) button(modeX,t+1,54,18,plain.contains(id)?"不改名":"§b改名",()->{
+                    if (!plain.add(id)) plain.remove(id);
+                    refresh();
+                });
+                input(amountX,t+1,66,amounts.get(id),"数量",10,s->amounts.put(id,s));
             } else {
-                label(3*n,t+5,""+ticket.ignored().get(id),SUB);
-                label(4*n,t+5,"已忽略",GOLD);
+                label(rawX,t+6,42,""+ticket.ignored().get(id),SUB);
+                label(amountX,t+6,"已忽略",GOLD);
             }
+            button(w-33,t+1,22,18,"×",()->{amounts.remove(id);plain.remove(id);hidden.add(id);refresh();});
         }
-        if (total==0) label(12,56,"没有尚需准备的材料",TEAL);
+        if (total==0) label(12,56,"暂无物品",TEAL);
         pager(8,b);
-        label(102,b+5,w-201,ticket.lines().size()+" 种 · "+ticket.count()+" 件",TEAL);
-        btn(w-95,b,86,"§a开始备货",()->AutoStock.start(new Fulfill(minecraft,db,ticket,source,AutoStock.recipes())))
-                .active=!ticket.lines().isEmpty()&&!AutoStock.active();
-        hint=ticket.lines().isEmpty()?"无有效备货目标，不启动寻路或打包":"已忽略 "+ticket.ignored().size()+" 种 · 背包原有物品不抵扣";
-        if (!ticket.lines().isEmpty()) {
+        int room=w-202;
+        btn(99,b,Math.min(72,named?(room-4)/2:room),"添加物品",()->show(new ItemPage(this,ItemPage.Kind.ADD)));
+        if (named) {
+            boolean allPlain=amounts.keySet().stream().filter(k->!ContainerList.name(k).isEmpty()).allMatch(plain::contains);
+            int left=103+Math.min(72,(room-4)/2);
+            btn(left,b,Math.min(95,w-left-99),allPlain?"全部改名":"全部不改名",()->{
+                plain.clear();
+                if (!allPlain) for (String id:amounts.keySet()) if (!ContainerList.name(id).isEmpty()) plain.add(id);
+                refresh();
+            });
+        }
+        btn(w-95,b,86,"§a开始备货",()->{
+            remember();
+            AutoStock.start(new Fulfill(minecraft,db,AutoStock.lastTicket,source,AutoStock.recipes()));
+        }).active=!amounts.isEmpty()&&!AutoStock.active();
+        hint="已忽略 "+(ids.size()-amounts.size())+" 种";
+        if (!amounts.isEmpty()) {
             List<String> missing=new ArrayList<>();
             if (wh.machines.isEmpty()) missing.add("盒子领取处");
             if (wh.areas.stream().noneMatch(a->a.mode()==Warehouse.Mode.STORE)) missing.add("备货盒子存储区");
             boolean needTable=false,needCut=false;
             var recipes=AutoStock.recipes().recipes;
-            for (var e:ticket.lines().entrySet()) {
-                if (db.cfg.noCraft.contains(e.getKey())) continue;
-                var s=wh.byItem(e.getKey());
-                if (s!=null && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=e.getValue().target())) continue;
-                var r=recipes.getOrDefault(e.getKey(),List.of());
+            if (named && wh.anvils.isEmpty() && amounts.keySet().stream().anyMatch(k->!plain.contains(k) && k.contains("|"))) missing.add("铁砧");
+            for (var entry:amounts.entrySet()) {
+                String id=ContainerList.base(entry.getKey());
+                if (db.cfg.noCraft.contains(id)) continue;
+                var s=wh.byItem(id);
+                int target;
+                try {target=number(entry.getValue(),true);} catch (IllegalArgumentException ex) {continue;}
+                if (s!=null && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=target)) continue;
+                var r=recipes.getOrDefault(id,List.of());
                 if (r.isEmpty()) continue;
                 boolean table=r.stream().anyMatch(v->v.tool()==Planner.Tool.TABLE);
                 boolean cut=r.stream().anyMatch(v->v.tool()==Planner.Tool.CUTTER);
@@ -229,5 +305,13 @@ final class Preview extends Page {
             if (!missing.isEmpty()) label(10,b-14,w-20,"尚未登记 · "+String.join("、",missing),GOLD);
             else if (wh.stocked().findAny().isEmpty()) label(10,b-14,w-20,"尚无库存记录 · 请先扫描供货区",GOLD);
         }
+    }
+    @Override void paint(GuiGraphicsExtractor g,int mx,int my) {
+        long total=0;
+        for (var n:amounts.values()) {
+            try {total+=number(n,true);} catch (IllegalArgumentException ex) {hint="数量必须是非负整数";return;}
+        }
+        hint=amounts.size()+" 项  ·  "+total+" 件  ·  已忽略 "+(ticket.ignored().size()-hidden.stream().filter(ticket.ignored()::containsKey).count())+
+                " 项"+(contents?"  ·  容器实际数量":"");
     }
 }

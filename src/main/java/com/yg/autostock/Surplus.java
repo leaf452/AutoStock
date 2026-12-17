@@ -72,7 +72,7 @@ final class Surplus {
         var byDistance=Comparator.comparingDouble((Node n)->n.dist(f.mc.player.position()));
         if (!depositing) {
             target=parked.entrySet().stream().filter(e->materials.isEmpty()?f.ship.roomFor(e.getValue())>0:
-                            materials.containsKey(Catalog.id(e.getValue())))
+                            materials.containsKey(f.cargo.key(e.getValue())))
                     .map(e->e.getKey().node).min(byDistance).orElse(null);
             if (target==null) {f.stage=Stage.PLAN;return false;}
             return true;
@@ -151,7 +151,7 @@ final class Surplus {
             ItemStack stack=e.getValue();
             int dst=f.cargo.destination(f.menu,stack,1);
             if (dst<0) continue;
-            String id=Catalog.id(stack);
+            String id=f.cargo.key(stack);
             boolean reuse=!materials.isEmpty();
             int room=reuse?materials.getOrDefault(id,0):f.ship.roomFor(stack)-f.ready.getOrDefault(id,0);
             int n=Math.min(room,Math.min(stack.getCount(),Slots.capacity(f.menu.getSlot(dst),stack)));

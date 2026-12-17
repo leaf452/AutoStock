@@ -33,8 +33,9 @@ final class Dashboard extends Page {
             }
         });
         int t=72;
-        button(8,t,(inner-4)/2,22,"§b投影备货",()->show(new ProjectionPage(this))).active=!active();
-        button(12+(inner-4)/2,t,inner-(inner-4)/2-4,22,"§a下单",()->show(new ItemPage(this,ItemPage.Kind.CUSTOM))).active=!active();
+        button(8,t,g,22,"§b投影备货",()->show(new ProjectionPage(this))).active=!active();
+        button(g+12,t,g,22,"§b投影容器备货",()->show(new ProjectionPage(this,true))).active=!active();
+        button(2*g+16,t,g,22,"§a下单",()->show(new ItemPage(this,ItemPage.Kind.CUSTOM))).active=!active();
         t+=26;
         int step=(inner+4)/4;
         btn(8,t,step-4,"合成优先",()->show(new ChoicePage(this))).active=!active();
@@ -43,13 +44,15 @@ final class Dashboard extends Page {
         btn(8+3*step,t,inner-3*step,"备货忽略物品",()->show(new ItemPage(this,ItemPage.Kind.IGNORE))).active=!active();
         t+=24+(h-230)/3;
         label(9,t,"仓库登记",TEAL);
-        label(67,t,w-80,"工作台 "+wh.tables.size()+"   切石机 "+wh.cutters.size()+"   食物点 "+wh.food.size()+"   存储区 "+
-                wh.areas.stream().filter(a->a.mode()==Mode.STORE).count(),SUB);
+        label(67,t,w-80,"工作台 "+wh.tables.size()+"   切石机 "+wh.cutters.size()+"   铁砧 "+wh.anvils.size()+
+                "   道路 "+wh.areas.stream().filter(a->a.mode()==Mode.ROAD).count()+"   食物点 "+wh.food.size()+
+                "   附魔之瓶 "+wh.bottles.size(),SUB);
         t+=13;
-        var areas=List.of(Mode.BULK,Mode.NORMAL,Mode.STORE);
-        for (var mode:areas) btn(8+(g+4)*areas.indexOf(mode),t,g,mode.text,()->register(mode)).active=!active();
-        var points=List.of(Mode.MACHINE,Mode.TABLE,Mode.CUTTER,Mode.FOOD);
-        for (var mode:points) btn(8+step*points.indexOf(mode),t+22,step-4,mode.text,()->register(mode)).active=!active();
+        var areas=List.of(Mode.BULK,Mode.NORMAL,Mode.STORE,Mode.ROAD);
+        for (var mode:areas) btn(8+step*areas.indexOf(mode),t,step-4,mode.text,()->register(mode)).active=!active();
+        var points=List.of(Mode.MACHINE,Mode.TABLE,Mode.CUTTER,Mode.ANVIL,Mode.FOOD,Mode.XP);
+        int unit=(inner+4)/points.size();
+        for (var mode:points) btn(8+unit*points.indexOf(mode),t+22,unit-4,mode.text,()->register(mode)).active=!active();
         if (active()) {
             btn(8,b,g,"停止任务",()->show(new Confirm(this,"停止后将保留现有物品和记录，请自行核对货物。",()->{
                 task.cancel();show(new Dashboard());
@@ -64,6 +67,7 @@ final class Dashboard extends Page {
             show(new Readout(this,"备货报告",body));
         });
         if (registering()) button(w-119,5,66,18,"取消登记",()->{cancelRegistration();refresh();});
+        else button(w-132,5,79,18,"导入 / 导出",()->show(new TransferPage(this))).active=!active();
         hint=active()?"任务暂停 · "+task.status:db.dimension+"  ·  "+
                 wh.areas.stream().filter(a->a.mode().supply()).count()+" 个货区";
     }
@@ -130,7 +134,7 @@ final class Records extends Page {
         for (var a:wh.areas) if (!scanning || a.mode().supply()) list.add(new Row(a.toString(),()->wh.areas.remove(a),a));
         if (!scanning) {
             for (var m:wh.machines) list.add(new Row("装盒 "+m.box()+"  →  音符盒 "+m.note(),()->wh.machines.remove(m),null));
-            for (var mode: List.of(Mode.TABLE,Mode.CUTTER,Mode.FOOD)) for (var p:wh.stations(mode))
+            for (var mode: List.of(Mode.TABLE,Mode.CUTTER,Mode.ANVIL,Mode.FOOD,Mode.XP)) for (var p:wh.stations(mode))
                 list.add(new Row(mode.text+"  "+p,()->wh.stations(mode).remove(p),null));
             var section=parent instanceof Stockroom shelf?shelf.section:Mode.NORMAL;
             for (var s:Stockroom.sorted(wh,db.cfg.stockSort,section,false,"")) list.add(new Row(Catalog.label(s.item())+"  "+s.node().p()+"  "+s.status(),

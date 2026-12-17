@@ -14,6 +14,19 @@ final class Cargo {
     int hand;
     int boxSlot=-1;
     int reservedHotbar=-1, reservedStorage=-1;
+    Set<String> named=Set.of();
+    String key(ItemStack stack) {
+        if (!named.isEmpty()) {
+            var target=ContainerList.key(stack);
+            if (named.contains(target)) return target;
+        }
+        return Catalog.id(stack);
+    }
+    Map<String,Integer> manifest(List<ItemStack> stacks) {
+        Map<String,Integer> out=new LinkedHashMap<>();
+        for (ItemStack stack:stacks) if (!stack.isEmpty()) Rules.add(out,key(stack),stack.getCount());
+        return out;
+    }
     Cargo(Inventory inv) {
         this.inv=inv;
         int empty=-1;
@@ -84,9 +97,9 @@ final class Cargo {
             int free=stack.getCount()-floor[i].getCount();
             if (free<=0) continue;
             var key=CraftBalance.key(stack);
-            String id=Catalog.id(stack);
+            String id=key(stack);
             int known=owned.getOrDefault(key,0);
-            int claim=Slots.same(stack,Catalog.stack(id))?left.getOrDefault(id,0):0;
+            int claim=(named.contains(id) || Slots.same(stack,Catalog.stack(id)))?left.getOrDefault(id,0):0;
             int keep=Math.min(free,Math.max(known,claim));
             owned.put(key,Math.max(0,known-keep));
             left.put(id,Math.max(0,left.getOrDefault(id,0)-keep));
@@ -126,10 +139,55 @@ final class Cargo {
     }
     Map<String,Integer> loose() {
         Map<String,Integer> out=new LinkedHashMap<>();
-        for (int i=0;i<36;i++) if (owned(i)>0) Rules.add(out,Catalog.id(inv.getItem(i)),owned(i));
+        for (int i=0;i<36;i++) if (owned(i)>0) Rules.add(out,key(inv.getItem(i)),owned(i));
         return out;
     }
+    int retain(String id,int n) {
+        check();
+        int left=n;
+        for (int i=0;i<36 && left>0;i++) {
+            var stack=inv.getItem(i);
+            if (stack.isEmpty() || !key(stack).equals(id)) continue;
+            int kept=Math.min(left,owned(i));
+            if (kept>0) original[i]=stack.copyWithCount(original[i].getCount()+kept);
+            left-=kept;
+        }
+        return n-left;
+    }
+    // Borrow a hotbar slot for one use, then restore it even if the action is rejected.
+    boolean useOne(Minecraft mc,int slot,Runnable action) {
+        check();
+        var menu=mc.player.inventoryMenu;
+        if (mc.player.containerMenu!=menu || !menu.getCarried().isEmpty() || slot<0 || owned(slot)<1)
+            throw new IllegalStateException("待使用的物品或背包已变化");
+        int selected=inv.getSelectedSlot(),hot=slot<9?slot:selected;
+        int index=Slots.playerSlot(menu,slot);
+        var before=inv.getItem(slot).copy();
+        if (slot>=9) mc.gameMode.handleContainerInput(menu.containerId,index,hot,ContainerInput.SWAP,mc.player);
+        try {
+            inv.setSelectedSlot(hot);
+            if (!ItemStack.matches(inv.getItem(hot),before)) throw new IllegalStateException("切换手持物失败");
+            action.run();
+        } finally {
+            inv.setSelectedSlot(selected);
+            if (slot>=9 && mc.player.containerMenu==menu)
+                mc.gameMode.handleContainerInput(menu.containerId,index,hot,ContainerInput.SWAP,mc.player);
+        }
+        var after=before.copyWithCount(before.getCount()-1);
+        boolean used=ItemStack.matches(inv.getItem(slot),after);
+        if (used) expected[slot]=after;
+        check();
+        return used;
+    }
     int indexOf(String id) {
+        if (!named.isEmpty()) {
+            int best=-1;
+            for (int i=0;i<36;i++) if (owned(i)>0 && key(inv.getItem(i)).equals(id)) {
+                if (original[i].isEmpty()) return i;
+                best=i;
+            }
+            return best;
+        }
         return ingredient(inventory(),original,id,boxSlot);
     }
     // Free the smallest job-only stack first. A player's partial stack never frees a slot.

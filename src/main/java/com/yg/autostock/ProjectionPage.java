@@ -12,6 +12,8 @@ final class ProjectionPage extends Page {
     Path dir;
     String field;
     Blueprint selected;
+    final boolean containers;
+    ContainerList inventory;
     enum View { BROWSE, FILE, PROGRESS, SAVE }
     View view=View.BROWSE;
     final Scroller scroll=new Scroller();
@@ -19,8 +21,10 @@ final class ProjectionPage extends Page {
     private List<Path> contents=List.of();
     private static final int TOP=58, ROW=19;
 
-    ProjectionPage(Screen parent) {
-        super(parent,"投影备货");
+    ProjectionPage(Screen parent) {this(parent,false);}
+    ProjectionPage(Screen parent,boolean containers) {
+        super(parent,containers?"投影容器备货":"投影备货");
+        this.containers=containers;
         dir=net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath().toAbsolutePath().normalize().resolve("schematics");
         field=dir.toString();
     }
@@ -36,7 +40,8 @@ final class ProjectionPage extends Page {
         if (Files.isDirectory(p)) {
             dir=p;field=dir.toString();scroll.offset=offsets.getOrDefault(dir,0);go(View.BROWSE);
         } else {
-            selected=Blueprint.open(p);
+            selected=containers?new FileProjection(p,true):Blueprint.open(p);
+            if (containers) inventory=((FileProjection)selected).containers();
             dir=p.getParent();field=dir.toString();go(View.FILE);
         }
     }
@@ -49,6 +54,22 @@ final class ProjectionPage extends Page {
             case BROWSE -> browse();
             case FILE -> {
                 label(10,39,w-20,selected.path.getFileName().toString(),TEAL);
+                if (containers) {
+                    label(10,57,w-20,selected.regions()+" 个区域  ·  "+inventory.inventories()+" 个非空容器",SUB);
+                    long names=inventory.items().keySet().stream().filter(id->!ContainerList.name(id).isEmpty()).count();
+                    label(10,76,w-20,inventory.items().size()+" 个条目  ·  "+names+" 个改名条目  ·  "+
+                            inventory.items().values().stream().mapToLong(Integer::longValue).sum()+" 件",WHITE);
+                    btn(10,96,w-20,"备货预览",()->{
+                        selected.checkFile();
+                        Preview.open(this,inventory.items(),Preview.CONTENTS+selected.path.getFileName());
+                    }).active=!inventory.items().isEmpty();
+                    if (inventory.items().isEmpty()) label(10,125,w-20,"未找到已保存的容器物品",GOLD);
+                    if (inventory.complex()>0) label(10,142,w-20,"含额外组件 "+inventory.complex()+" 格 · 仅匹配物品与名称",GOLD);
+                    if (inventory.unknown()>0) label(10,159,w-20,"未生成战利品 "+inventory.unknown()+" 处",GOLD);
+                    btn(10,b,86,"重选文件",()->go(View.BROWSE));
+                    hint="容器实际数量  ·  不追加阈值";
+                    break;
+                }
                 label(10,55,w-20,selected.regions()+" 个区域 · 工地记录 "+selected.records(db).size()+" 份",SUB);
                 btn(10,75,w-20,"全部材料",()->{
                     selected.checkFile();Preview.open(this,selected.all(),"全部 · "+selected.path.getFileName());

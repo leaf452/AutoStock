@@ -132,6 +132,7 @@ abstract class Task {
         if (b instanceof DispenserBlock) return MenuType.GENERIC_3x3;
         if (b==Blocks.CRAFTING_TABLE) return MenuType.CRAFTING;
         if (b==Blocks.STONECUTTER) return MenuType.STONECUTTER;
+        if (b instanceof AnvilBlock) return MenuType.ANVIL;
         return null;
     }
     boolean correct(Node n,Mode mode) {
@@ -141,6 +142,7 @@ abstract class Task {
             case MACHINE -> b instanceof ShulkerBoxBlock;
             case TABLE -> b==Blocks.CRAFTING_TABLE;
             case CUTTER -> b==Blocks.STONECUTTER;
+            case ANVIL -> b instanceof AnvilBlock;
             default -> supported(b,mode);
         };
     }

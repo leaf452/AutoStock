@@ -17,14 +17,31 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 /** Read modern .litematic palettes and packed indices without loading block entities. */
 final class FileProjection extends Blueprint {
     private final CompoundTag regions;
-    FileProjection(Path path) throws IOException {
+    FileProjection(Path path) throws IOException {this(path,false);}
+    FileProjection(Path path,boolean inventoryOnly) throws IOException {
         super(path);
-        var tag=NbtIo.readCompressed(this.path,NbtAccounter.create(256L*1024*1024));
+        var budget=NbtAccounter.create(256L*1024*1024);
+        CompoundTag tag;
+        if (inventoryOnly) {
+            var collector=new net.minecraft.nbt.visitors.CollectToTag() {
+                @Override public EntryResult visitEntry(TagType<?> type,String name) {
+                    // Root compound / Regions / arbitrary region name.
+                    if (depth()==1 && !name.equals("Regions")) return EntryResult.SKIP;
+                    if (depth()==3 && !name.equals("Position") && !name.equals("Size") &&
+                            !name.equals("TileEntities") && !name.equals("BlockEntities")) return EntryResult.SKIP;
+                    return super.visitEntry(type,name);
+                }
+            };
+            NbtIo.parseCompressed(this.path,collector,budget);
+            if (!(collector.getResult() instanceof CompoundTag root)) throw new IOException("投影数据有误");
+            tag=root;
+        } else tag=NbtIo.readCompressed(this.path,budget);
         regions=tag.getCompoundOrEmpty("Regions");
         if (regions.isEmpty()) throw new IOException("投影没有区域");
         checkFile();
     }
     int regions() {return regions.size();}
+    ContainerList containers() {return ContainerList.read(regions);}
     private static BlockPos xyz(CompoundTag v) {
         return new BlockPos(v.getInt("x").orElseThrow(),v.getInt("y").orElseThrow(),v.getInt("z").orElseThrow());
     }

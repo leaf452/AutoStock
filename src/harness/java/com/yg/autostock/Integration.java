@@ -59,8 +59,20 @@ public final class Integration implements ClientModInitializer {
     boolean skipFurnace() {return suite.equals("routes-pure-skip");}
     boolean pickupCase() {return suite.startsWith("pickup");}
     boolean colors() {return suite.equals("scanmarks");}
-    boolean extended() {return !suite.equals("basic") && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash();}
+    boolean naming() {return suite.startsWith("naming");}
+    boolean noXp() {return suite.equals("naming-no-xp");}
+    boolean noSpare() {return suite.equals("naming-no-spare");}
+    boolean standalone() {return suite.equals("naming-standalone");}
+    boolean renameForce() {return suite.equals("naming-force");}
+    boolean renameCraft() {return suite.equals("naming-craft");}
+    boolean extended() {return !suite.equals("basic") && !naming() && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash();}
+    static final P anvil=p(4,-2),xp=p(1,2),spare=p(3,2),extra=p(0,-2);
+    static final String firstName="minecraft:cobblestone|第一批",secondName="minecraft:cobblestone|第二批";
+    volatile boolean broken;
     Walk sprintRoute;
+    boolean road() {return suite.equals("road");}
+    int roadSteps;
+    boolean roadClosed;
     int yawChanges,sprinting,leg;
     float lastYaw;
     volatile boolean refilled;
@@ -128,6 +140,7 @@ public final class Integration implements ClientModInitializer {
     void fixture(ServerLevel w) {
         var pl=w.getServer().getPlayerList().getPlayers().getFirst();
         for(int x=-4;x<=21;x++)for(int z=-5;z<=5;z++) set(w,new P(x,Y-1,z),Blocks.SMOOTH_STONE);
+        if (road()) for (int x=1;x<=19;x++) set(w,new P(x,Y-1,-1),Blocks.SOUL_SOIL);
         set(w,source,Blocks.BARREL); fill(w,source,Items.COBBLESTONE,120);
         if (high()) for (int i=0;i<elevated.size();i++) {
             P p=new P(i+2,Y+elevation(),-1);
@@ -195,6 +208,13 @@ public final class Integration implements ClientModInitializer {
             }
         }
         if (release()) for(int i=0;i<9;i++) pl.getInventory().setItem(i,new ItemStack(Items.DIRT,2+i));
+        if (naming()) {
+            set(w,anvil,Blocks.ANVIL);
+            set(w,xp,Blocks.BARREL);fill(w,xp,Items.EXPERIENCE_BOTTLE,32);
+            set(w,extra,Blocks.BARREL);fill(w,extra,Items.EXPERIENCE_BOTTLE,24);
+            set(w,spare,Blocks.BARREL);fill(w,spare,Items.ANVIL,noSpare()?0:4);
+            for(int i=0;i<9;i++) pl.getInventory().setItem(i,new ItemStack(Items.DIRT,2+i));
+        }
         if (meal()) {
             set(w,p(3,2),Blocks.BARREL);fill(w,p(3,2),Items.COOKED_BEEF,20);
             at(w,p(3,2)).setItem(1,new ItemStack(Items.DIRT,4));
@@ -209,6 +229,14 @@ public final class Integration implements ClientModInitializer {
         initialized=true;
     }
     void machine(ServerLevel w) {
+        if (naming() && !broken) {
+            var player=w.getServer().getPlayerList().getPlayers().getFirst();
+            for (var item:player.getInventory().getNonEquipmentItems()) if (ContainerList.key(item).equals(
+                    renameCraft()?"minecraft:furnace|炉一":firstName)) {
+                w.removeBlock(anvil.pos(),false);broken=true;
+                record("broke anvil after first rename");break;
+            }
+        }
         var srv=describe(w.getServer().getPlayerList().getPlayers().getFirst());
         if(!srv.equals(serverCraft)) {record("SERVER "+srv);serverCraft=srv;}
         if (gates() && !refilled) {
@@ -303,6 +331,14 @@ public final class Integration implements ClientModInitializer {
         mc.hitResult=new net.minecraft.world.phys.BlockHitResult(craft.center(),net.minecraft.core.Direction.UP,craft.pos(),false);
         require(AutoStock.select(false) && wh.tables.contains(craft),"right click records table");
         wh.cutters.add(cutter);db.save();
+        if (naming()) {
+            for (Mode mode:List.of(Mode.ANVIL,Mode.XP)) {
+                if (mode==Mode.XP && noXp()) continue;
+                P target=mode==Mode.XP?(standalone()?extra:xp):anvil;
+                wh.stations(mode).add(target);
+            }
+            db.cfg.renamed.clear();db.settings();db.save();
+        }
         AutoStock.ensureCatalog();
         record("catalog items="+Catalog.items.size()+" recipes="+AutoStock.recipes().recipes.size());
         require(AutoStock.recipes().recipes.containsKey("minecraft:furnace"),"recipe book furnace");
@@ -353,6 +389,39 @@ public final class Integration implements ClientModInitializer {
             mc.gui.setScreen(shelf);
             record("SORT "+sort+" "+ids);
         }
+    }
+    void projectionEdits() throws Exception {
+        var root=Path.of("..","tests","inventory-check.litematic").toAbsolutePath().normalize();
+        mc.gui.setScreen(new Dashboard());clickButton((Dashboard)mc.gui.screen(),"投影容器备货");
+        var select=(ProjectionPage)mc.gui.screen();select.choose(root);
+        require(select.inventory.inventories()==1 && select.inventory.items().size()==3,"inventory reader");
+        clickButton(select,"备货预览");
+        var preview=(Preview)mc.gui.screen();
+        require(preview.edited().count()==69 && preview.edited().lines().size()==3,"actual quantities, no threshold");
+        clickButton(preview,"全部不改名");
+        require(preview.edited().count()==69 && preview.edited().lines().size()==1,"plain merge");
+        clickButton(preview,"全部改名");
+        clickButton(preview,"×");
+        require(preview.edited().count()==66 && preview.edited().lines().size()==2,"delete plain item");
+        var edit=preview.children().stream().filter(c->c instanceof net.minecraft.client.gui.components.EditBox)
+                .map(c->(net.minecraft.client.gui.components.EditBox)c).filter(e->e.getValue().equals("64")).findFirst().orElseThrow();
+        edit.setValue("11");
+        require(preview.edited().count()==13 && preview.edited().lines().get("minecraft:iron_ingot|测试甲").target()==11,
+                "edited named item "+preview.edited().lines());
+        clickButton(preview,"添加物品");
+        var picker=(ItemPage)mc.gui.screen();
+        picker.search.setValue("minecraft:stone");
+        picker.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(picker.x+picker.split+13,picker.y+68,
+                new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0)),false);
+        require(preview.edited().count()==14 && preview.edited().lines().get("minecraft:stone").target()==1,"added item");
+        var amounts=new LinkedHashMap<String,Integer>();
+        amounts.put("minecraft:stone",100);amounts.put("minecraft:iron_ingot",90);
+        Preview.open(new Dashboard(),amounts,"全部 · 投影");
+        preview=(Preview)mc.gui.screen();clickButton(preview,"×");
+        preview.amounts.put("minecraft:iron_ingot","12");
+        preview.onClose();
+        require(AutoStock.lastTicket.count()==12 && AutoStock.lastTicket.lines().size()==1,"ordinary projection edits remembered");
+        mc.gui.setScreen(null);
     }
     void openRoute(ChoicePage page,String query) {
         page.search.setValue(query);
@@ -470,6 +539,11 @@ public final class Integration implements ClientModInitializer {
         }
         if (t.paused) throw new AssertionError(t.reason);
         if (t instanceof Fulfill f && !t.finished) {
+            if (renameForce() && !forced && f.stage==Fulfill.Stage.ANVIL && mc.player.getInventory().countItem(Items.EXPERIENCE_BOTTLE)==3) {
+                f.pause("recount during xp");
+                f.forceResume();forced=true;
+                require(!f.paused,"resume with three bottles pending");return;
+            }
             String phase=f.stage.name();
             if (forceGrid() && !interruptedGrid && f.stage==Fulfill.Stage.CRAFT && f.menu!=null &&
                     f.menu.getSlot(1).getItem().is(Items.STICK) && f.menu.getSlot(2).getItem().is(Items.BIRCH_PLANKS)) {
@@ -545,7 +619,27 @@ public final class Integration implements ClientModInitializer {
     }
     void verify(ServerLevel w) {
         var pl=w.getServer().getPlayerList().getPlayers().getFirst();
-        require(pl.getInventory().getItem(forced?24:9).getCount()==12,"player 12 preserved");
+        require(pl.getInventory().getItem(forced && !naming()?24:9).getCount()==12,"player 12 preserved");
+        if (naming()) {
+            for (int i=0;i<9;i++) require(ItemStack.matches(pl.getInventory().getItem(i),
+                    new ItemStack(Items.DIRT,2+i)),"renaming restored slot "+i);
+            require(standalone()?at(w,xp).countItem(Items.EXPERIENCE_BOTTLE)==32:
+                    at(w,extra).countItem(Items.EXPERIENCE_BOTTLE)==24,"unregistered bottle stock untouched");
+            int taken=standalone()?24-at(w,extra).countItem(Items.EXPERIENCE_BOTTLE):32-at(w,xp).countItem(Items.EXPERIENCE_BOTTLE);
+            require(noXp()?taken==0:taken>0 && taken%5==0 && taken<=10,"batches of five only: "+taken);
+            if (renameForce()) require(forced && pl.getInventory().countItem(Items.EXPERIENCE_BOTTLE)==0,"all bottles accounted for");
+            if (noSpare()) require(w.getBlockState(anvil.pos()).isAir() && at(w,bulk).countItem(Items.IRON_BLOCK)==64,
+                    "no crafting anvils");
+            else if (!noXp()) require(at(w,spare).countItem(Items.ANVIL)<4 &&
+                    w.getBlockState(anvil.pos()).getBlock() instanceof AnvilBlock,"anvil replaced from shelf");
+            var received=new TreeMap<String,Integer>();
+            for (var s:Slots.contents(at(w,storage).getItem(0))) if (!s.isEmpty())
+                received.merge(ContainerList.key(s),s.getCount(),Integer::sum);
+            require(received.equals(renameCraft()?Map.of("minecraft:furnace|炉一",3,"minecraft:stone",3):
+                    noXp()?Map.of("minecraft:stone",3):noSpare()?Map.of(firstName,15,"minecraft:stone",3):
+                    Map.of(firstName,15,secondName,2,"minecraft:stone",3)),"server manifest "+received);
+            return;
+        }
         if (forceBatch() || forceSpare()) require(forced && pl.getInventory().getItem(9).getCount()==7,"new personal item kept");
         if (forceSpare()) require(at(w,storage).getItem(8).getCount()==41,"existing spare stock untouched");
         if (mealOrder()) {
@@ -650,21 +744,39 @@ public final class Integration implements ClientModInitializer {
                 }
                 case 2 -> {
                     if (!initialized || tick<40 || mc.player.getInventory().getItem(9).getCount()!=12) return;
-                    if (suite.equals("sprint")) {
+                    if (suite.equals("sprint") || road()) {
+                        if (road()) {
+                            require(SoulRoad.find(mc,p(20,0)).isEmpty(),"no road until registered");
+                            AutoStock.db.world.depot.register(new Area(Mode.ROAD,new P(1,Y-1,-1),new P(19,Y-1,-1)));
+                            require(SoulRoad.find(mc,p(20,0)).size()==2,"road entry and exit selected");
+                            require(SoulRoad.find(mc,p(3,0)).isEmpty(),"short approach skips road");
+                        }
                         sprintRoute=new Walk(mc);
                         var settings=baritone.api.BaritoneAPI.getSettings();
                         settings.freeLook.value=false;settings.allowSprint.value=false;
                         lastYaw=mc.player.getYRot();stage=40;tick=0;return;
                     }
                     setup();
+                    if (suite.equals("projection-edits")) {projectionEdits();stage=11;tick=0;return;}
                     if (suite.equals("catalog")) {stage=11;tick=0;return;}
                     mc.gui.setScreen(new Dashboard());next();
                 }
                 case 40 -> {
                     if (tick>320) throw new AssertionError("sprint route timeout "+mc.player.position());
                     var target=leg==0?p(20,0):p(0,0);
+                    if (road() && mc.player.blockPosition().getZ()==-1) {
+                        roadSteps++;
+                        if (leg==1 && !roadClosed && mc.player.blockPosition().getX()<16 && serverTask==null) {
+                            roadClosed=true;
+                            runServer(w->{for (int i=1;i<=10;i++) set(w,new P(i,Y-1,-1),Blocks.SMOOTH_STONE);});
+                        }
+                    }
                     if (mc.player.blockPosition().equals(target.pos())) {
                         sprintRoute.stop();
+                        if (road()) {
+                            if (leg==0) require(roadSteps>25,"walked on soul soil for "+roadSteps+" ticks");
+                            else require(roadClosed,"route survived removal");
+                        }
                         require(yawChanges>=1 && yawChanges<=2,"visible heading changes on leg "+leg+" = "+yawChanges);
                         require(sprinting>25,"sprinting on leg "+leg+" for "+sprinting+" ticks");
                         var cfg=baritone.api.BaritoneAPI.getSettings();
@@ -725,6 +837,30 @@ public final class Integration implements ClientModInitializer {
                     task();if (!AutoStock.task.finished) return;
                     var db=AutoStock.db;
                     record("scan results "+db.world.depot.lastScan);
+                    if (naming()) {
+                        require(db.world.depot.byItem("minecraft:experience_bottle").quantity()==32,"registered bottle stock scanned");
+                        mc.gui.setScreen(new Dashboard());
+                        clickButton((Dashboard)mc.gui.screen(),"下单");
+                        clickButton((ItemPage)mc.gui.screen(),"改名下单");
+                        var pane=(ItemPage)mc.gui.screen();
+                        pane.search.setValue("minecraft:cobblestone");
+                        for (String key:List.of(firstName,secondName)) {
+                            pane.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(pane.x+pane.split+13,pane.y+68,
+                                new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0)),false);
+                            var entry=(RenameEntry)mc.gui.screen();
+                            entry.name=ContainerList.name(key);entry.quantity=key.equals(firstName)?"15":"2";
+                            clickButton(entry,"添加");
+                        }
+                        require(db.cfg.renamed.equals(Map.of(firstName,15,secondName,2)),"separate names in order");
+                        clickButton(pane,"预览");
+                        var preview=(Preview)mc.gui.screen();
+                        preview.append("minecraft:stone");preview.amounts.put("minecraft:stone","3");
+                        require(preview.edited().count()==20,"exact order quantity");
+                        if (renameCraft()) {
+                            preview.amounts.clear();preview.amounts.put("minecraft:furnace|炉一","3");preview.amounts.put("minecraft:stone","3");
+                        }
+                        clickButton(preview,"开始备货");next();return;
+                    }
                     if (meal() && !mealOrder()) {
                         require(!db.world.depot.shelves.containsKey(p(3,2)) && db.world.depot.retry.isEmpty(),"food not scanned as stock");
                         require(mc.player.getFoodData().getFoodLevel()>6,"refed during scan");
@@ -1089,6 +1225,9 @@ public final class Integration implements ClientModInitializer {
                                 order.issues.values().stream().filter(v->v.contains("不合成")).count()==2,
                                 "exact stock-only shortfall "+order.issues);
                         AutoStock.db.cfg.noCraft.clear();AutoStock.db.cfg.choices.clear();AutoStock.db.settings();
+                    } else if (noXp() || noSpare()) {
+                        require(order.toStore()==(noXp()?17:2) && order.issues.containsKey(secondName),"named shortfall "+order.issues);
+                        require(!order.crafted.containsKey("minecraft:anvil"),"no spare crafting");
                     } else require(order.toStore()==0,"job ledger complete");
                     require(order.boxes.size()==boxes(),"one receipt per box");
                     require(order.boxes.getFirst().p().equals(storage),"storage position");

@@ -15,6 +15,8 @@ final class Walk {
     private final List<Runnable> restore=new ArrayList<>();
     private IBaritone agent;
     private Goal goal;
+    private Goal terminal;
+    private final Deque<BlockPos> road=new ArrayDeque<>();
     private int age;
     private int turns, offCourse;
     private P dest;
@@ -62,19 +64,32 @@ final class Walk {
             }
         } finally {
             for (Runnable r : restore) r.run();
-            restore.clear(); goal=null; agent=null; age=0; dest=null;
+            restore.clear(); goal=terminal=null; road.clear(); agent=null; age=0; dest=null;
             turns=offCourse=0;
         }
     }
     boolean active() { return goal!=null; }
+    boolean onRoad() {return !road.isEmpty();}
+    private void leg() {
+        while (onRoad() && road.getFirst().equals(mc.player.blockPosition())) road.removeFirst();
+        goal=onRoad()?new GoalBlock(road.getFirst()):terminal;
+        age=0;
+        agent.getCustomGoalProcess().setGoalAndPath(goal);
+    }
     private boolean go(P target, Goal request) {
         if (goal!=null && !target.equals(dest)) stop();
         if (goal==null) {
             if (request==null) return false;
-            prepare();
-            goal=request; dest=target;
-            faceRoute(target.center().subtract(mc.player.position()));
-            agent.getCustomGoalProcess().setGoalAndPath(goal);
+            var stops=SoulRoad.find(mc,target);
+            prepare();terminal=request;dest=target;road.addAll(stops);
+            leg();
+            faceRoute((onRoad()?Vec3.atBottomCenterOf(road.getFirst()):target.center()).subtract(mc.player.position()));
+        } else if (onRoad()) {
+            if (road.getFirst().equals(mc.player.blockPosition())) {road.removeFirst();leg();}
+            else if (!SoulRoad.open(mc,road.getFirst()) || age>300 ||
+                    age>20 && !agent.getPathingBehavior().isPathing() && !agent.getCustomGoalProcess().isActive()) {
+                road.clear();leg();
+            }
         }
         if (turns<2 && age>=3) {
             var path=agent.getPathingBehavior().getCurrent();

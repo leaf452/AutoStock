@@ -11,10 +11,11 @@ import net.minecraft.world.phys.Vec3;
 final class Warehouse {
     enum Mode {
         BULK("大宗物品"), NORMAL("普通物品"), MACHINE("盒子领取处"),
-        TABLE("工作台"), CUTTER("切石机"), STORE("备货盒子存储区"), FOOD("食物点");
+        TABLE("工作台"), CUTTER("切石机"), STORE("备货盒子存储区"), FOOD("食物点"),
+        ROAD("灵魂土道路"), ANVIL("铁砧"), XP("附魔之瓶");
         final String text;
         Mode(String text) { this.text=text; }
-        boolean point() { return this==TABLE || this==CUTTER || this==FOOD; }
+        boolean point() { return this==TABLE || this==CUTTER || this==FOOD || this==ANVIL || this==XP; }
         boolean supply() { return this==BULK || this==NORMAL; }
     }
     record P(int x,int y,int z) {
@@ -93,7 +94,8 @@ final class Warehouse {
 
     List<Area> areas = new ArrayList<>();
     List<Machine> machines = new ArrayList<>();
-    List<P> tables = new ArrayList<>(), cutters = new ArrayList<>(), food = new ArrayList<>();
+    List<P> tables = new ArrayList<>(), cutters = new ArrayList<>(), food = new ArrayList<>(), anvils = new ArrayList<>();
+    List<P> bottles = new ArrayList<>();
     Map<P,Shelf> shelves = new LinkedHashMap<>();
     List<String> lastScan = new ArrayList<>();
     List<ScanTarget> retry = new ArrayList<>();
@@ -115,9 +117,18 @@ final class Warehouse {
             if (known || !m.problems.isEmpty()) scanMarks.put(a,m);
         }
     }
-    List<P> stations(Mode m) { return m==Mode.TABLE ? tables : m==Mode.FOOD ? food : cutters; }
+    List<P> stations(Mode m) {
+        return switch(m) {
+            case TABLE -> tables; case CUTTER -> cutters; case FOOD -> food; case ANVIL -> anvils; case XP -> bottles;
+            default -> throw new IllegalArgumentException("不是单点登记");
+        };
+    }
 
     void register(Area area) {
+        if (!area.mode.supply() && area.mode!=Mode.STORE && area.mode!=Mode.ROAD)
+            throw new IllegalArgumentException("区域类型无效");
+        if (area.mode==Mode.ROAD && (area.a.y!=area.b.y || area.volume()>16384))
+            throw new IllegalArgumentException("请在同一层分段选路，每段最多 16384 格");
         if (area.volume()>500000) throw new IllegalArgumentException("选区过大，请分区登记");
         for (Area r : areas) if (r.mode==area.mode && r.volume()==area.volume() && r.contains(area.a) && r.contains(area.b))
             throw new IllegalArgumentException("这个选区已经登记");
@@ -133,6 +144,7 @@ final class Warehouse {
     boolean excluded(Node n) {
         return machines.stream().anyMatch(m->n.has(m.box)||n.has(m.note)) ||
                 tables.stream().anyMatch(n::has) || cutters.stream().anyMatch(n::has) || food.stream().anyMatch(n::has) ||
+                anvils.stream().anyMatch(n::has) ||
                 areas.stream().anyMatch(a->a.mode==Mode.STORE && n.in(a));
     }
     void prune() {
@@ -201,13 +213,13 @@ final class Warehouse {
     Found discover(ClientLevel world, Collection<Area> regions, boolean storage) {
         Found f=new Found();
         for (Area region : regions) {
-            if (storage != (region.mode==Mode.STORE)) continue;
+            if (storage ? region.mode!=Mode.STORE : !region.mode.supply()) continue;
             region.visit(p-> {
                 if (!world.hasChunkAt(p.pos())) { f.missing(p,region); return; }
                 Block b=world.getBlockState(p.pos()).getBlock();
                 if (!supported(b,region.mode)) return;
                 Node n=node(world,p);
-                if (storage && food.stream().anyMatch(n::has)) return;
+                if (storage && (food.stream().anyMatch(n::has) || bottles.stream().anyMatch(n::has))) return;
                 if (!storage && excluded(n)) return;
                 if (!intact(world,n)) {
                     if (n.other!=null && !world.hasChunkAt(n.other.pos())) f.missing(n.other,region);

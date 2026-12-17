@@ -93,7 +93,7 @@ final class Rules {
         }
         Map<String, Line> targets = new LinkedHashMap<>();
         merged.forEach((id, n) -> {
-            if (ignore.contains(id)) ignored.put(id,n);
+            if (ignore.contains(ContainerList.base(id))) ignored.put(id,n);
             else targets.put(id, calculate(n, maxStack.applyAsInt(id), tiers));
         });
         return new Ticket(Collections.unmodifiableMap(targets), Collections.unmodifiableMap(ignored));

@@ -175,6 +175,91 @@ public final class Check {
         eq(Data.JSON.fromJson("{}",Data.Config.class).noCraft,Set.of());
         section("scan, pairing, overlap, disk");
     }
+    static void transfer() throws Exception {
+        var home=Files.createTempDirectory(Path.of("tests"),"handoff-");
+        var data=new Data(home);data.folder=home.resolve("a");data.dimension="minecraft:overworld";
+        data.world=new Data.World();
+        var wh=data.world.depot;
+        var p=new P(1,1,1);var ground=new P(1,0,1);
+        wh.register(new Area(Mode.ROAD,ground,new P(12,0,1)));
+        wh.register(new Area(Mode.NORMAL,p,p));
+        wh.anvils.add(new P(2,1,1));wh.bottles.add(p);
+        wh.record(new ScanTarget(new Node(p,null),Mode.NORMAL),Map.of("minecraft:experience_bottle",26));
+        wh.migrateScans();
+        data.cfg.custom.put("minecraft:book",13);
+        data.cfg.renamed.put("minecraft:book|秘密",5);
+        data.cfg.noCraft.add("minecraft:iron_block");
+        var file=Transfer.export(data,true,false);
+        var parsed=Transfer.read(file,data.dimension);
+        eq(parsed.settings().custom,Map.of());eq(parsed.settings().renamed,Map.of());
+        eq(parsed.warehouse().bottles,wh.bottles);eq(parsed.warehouse().anvils,wh.anvils);
+        eq(parsed.warehouse().areas,wh.areas);eq(parsed.warehouse().shelves,wh.shelves);
+        eq(parsed.warehouse().scanMarks.get(wh.areas.get(1)).green(),true);
+        eq(Transfer.read(Transfer.export(data,false,false),data.dimension).settings(),null);
+        try {Transfer.read(file,"minecraft:the_nether");throw new AssertionError("wrong dimension");}
+        catch (IllegalArgumentException ok) {n++;}
+        var local=new Data(home.resolve("local"));local.folder=home.resolve("b");
+        local.dimension=data.dimension;local.world=new Data.World();local.world.depot.food.add(p);
+        local.cfg.custom.put("minecraft:stone",7);local.cfg.renamed.put("minecraft:stone|本地",1);
+        var backup=Transfer.install(local,parsed,true);
+        eq(local.cfg.noCraft,data.cfg.noCraft);
+        eq(local.cfg.renamed,Map.of("minecraft:stone|本地",1));eq(local.cfg.custom,Map.of("minecraft:stone",7));
+        eq(local.world.depot.shelves,wh.shelves);
+        Transfer.install(local,Transfer.read(backup,local.dimension),true);
+        eq(local.cfg.noCraft,Set.of());eq(local.world.depot.food,List.of(p));eq(local.world.depot.shelves,Map.of());
+        parsed.warehouse().anvils.add(new P(Integer.MIN_VALUE,2,0));Data.write(file,parsed);
+        try {Transfer.read(file,data.dimension);throw new AssertionError("unsafe coordinate");}
+        catch (IllegalArgumentException ok) {n++;}
+        section("warehouse handoff, restore, privacy");
+    }
+    static net.minecraft.nbt.CompoundTag point(int x,int y,int z) {
+        var p=new net.minecraft.nbt.CompoundTag();
+        p.putInt("x",x);p.putInt("y",y);p.putInt("z",z);return p;
+    }
+    static void inventoryProjection() throws Exception {
+        var regions=new net.minecraft.nbt.CompoundTag();var root=new net.minecraft.nbt.CompoundTag();root.put("Regions",regions);
+        var region=new net.minecraft.nbt.CompoundTag();regions.put("A",region);
+        region.put("Position",point(5,0,0));region.put("Size",point(-4,1,1));region.putLongArray("BlockStates",new long[2048]);
+        var tiles=new net.minecraft.nbt.ListTag();region.put("TileEntities",tiles);
+        var chest=point(0,0,0);tiles.add(chest);
+        var items=new net.minecraft.nbt.ListTag();chest.put("Items",items);
+        var old=new net.minecraft.nbt.CompoundTag();old.putString("id","minecraft:iron_ingot");
+        old.putByte("Slot",(byte)0);old.putByte("Count",(byte)64);
+        var legacy=new net.minecraft.nbt.CompoundTag();old.put("tag",legacy);
+        var display=new net.minecraft.nbt.CompoundTag();legacy.put("display",display);
+        display.putString("Name","{\"text\":\"测试\",\"extra\":[{\"text\":\"甲\"}]}");items.add(old);
+        var now=new net.minecraft.nbt.CompoundTag();now.putString("id","minecraft:iron_ingot");
+        now.putInt("slot",1);now.putInt("count",2);
+        var components=new net.minecraft.nbt.CompoundTag();now.put("components",components);
+        components.putString("minecraft:custom_name","测试乙|二");items.add(now);
+        var more=now.copy();more.putInt("slot",2);more.remove("components");more.putInt("count",3);items.add(more);
+        var other=region.copy();other.put("Position",point(2,0,0));other.put("Size",point(1,1,1));regions.put("B",other);
+        var file=Path.of("tests","inventory-check.litematic");
+        net.minecraft.nbt.NbtIo.writeCompressed(root,file);
+        var contents=new FileProjection(file,true).containers();
+        eq(contents.inventories(),1);eq(contents.unknown(),0);
+        eq(contents.items(),Map.of("minecraft:iron_ingot|测试甲",64,"minecraft:iron_ingot|测试乙|二",2,"minecraft:iron_ingot",3));
+        eq(ContainerList.name("minecraft:iron_ingot|测试乙|二"),"测试乙|二");
+        eq(AnvilRun.validName("甲|乙"),true);eq(AnvilRun.validName(""),false);
+        eq(AnvilRun.validName("测".repeat(51)),false);
+        now.putInt("count",9);bad(()->ContainerList.read(regions));
+        section("schematic names, counts and overlap");
+    }
+    static void roads() {
+        var tiles=new LinkedHashSet<net.minecraft.core.BlockPos>();
+        var start=new net.minecraft.world.phys.Vec3(.5,10,.5);
+        var end=start.add(20,0,0);
+        eq(SoulRoad.path(tiles,start,end),List.of());
+        for (int i=1;i<=19;i++) tiles.add(new net.minecraft.core.BlockPos(i,10,1));
+        var road=SoulRoad.path(tiles,start,end);
+        eq(road.size(),2);eq(road.getFirst().getX(),1);eq(road.getLast().getX(),19);
+        eq(SoulRoad.path(tiles,start.add(0,0,20),end.add(0,0,20)),List.of());
+        for (int z=2;z<=19;z++) tiles.add(new net.minecraft.core.BlockPos(19,10,z));
+        eq(SoulRoad.path(tiles,start,start.add(20,0,20)).size(),3);
+        var wh=new Warehouse();
+        bad(()->wh.register(new Area(Mode.ROAD,new P(0,0,0),new P(1,1,1))));
+        section("optional straight and turning soul roads");
+    }
     static void splits() {
         for (int size=1;size<=99;size++) for (int n=1;n<=size;n++) {
             int[] slots={size,0};int cursor=0;
@@ -407,7 +492,7 @@ public final class Check {
     }
     public static void main(String[] args) throws Exception {
         try {
-            rules();planner();priorities();warehouse();splits();ledger();vanilla();section("ALL");
+            rules();planner();priorities();warehouse();roads();transfer();inventoryProjection();splits();ledger();vanilla();section("ALL");
         } catch (Throwable failure) {
             failure.printStackTrace();System.exit(1);
         }

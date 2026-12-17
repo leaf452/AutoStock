@@ -55,7 +55,7 @@ final class Shipping {
     boolean hasRoomForCargo() {
         for (int i=0;i<36;i++) {
             var s=f.cargo.inv.getItem(i);
-            if (f.cargo.owned(i)>0 && f.ready.getOrDefault(Catalog.id(s),0)>0 && roomFor(s)>0) return true;
+            if (f.cargo.owned(i)>0 && f.ready.getOrDefault(f.cargo.key(s),0)>0 && roomFor(s)>0) return true;
         }
         return false;
     }
@@ -116,7 +116,7 @@ final class Shipping {
                 int own=f.cargo.owned(i);
                 if (own<=0) continue;
                 ItemStack src=f.cargo.inv.getItem(i);
-                String id=Catalog.id(src);
+                String id=f.cargo.key(src);
                 int amount=Math.min(own,f.ready.getOrDefault(id,0));
                 if (amount<=0) continue;
                 int dest=Slots.destination(f.menu,src,false,-1);
@@ -125,7 +125,7 @@ final class Shipping {
                 f.cargo.move(f.mc,f.menu,Slots.playerSlot(f.menu,i),dest,n,false);
                 Rules.add(f.ready,id,-n);
                 manifest=Slots.container(f.menu);
-                f.order.boxed=Slots.counts(manifest);
+                f.order.boxed=f.cargo.manifest(manifest);
                 f.delay=2;
                 return;
             }

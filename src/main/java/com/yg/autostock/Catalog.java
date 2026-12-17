@@ -52,12 +52,19 @@ final class Catalog {
     static String id(ItemStack s) { return s.isEmpty() ? "" : id(s.getItem()); }
     static String id(Item i) { return BuiltInRegistries.ITEM.getKey(i).toString(); }
     static ItemStack stack(String id) {
+        if (id.indexOf('|')>=0) {
+            var item=stack(ContainerList.base(id));
+            if (!item.isEmpty()) item.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal(ContainerList.name(id)));
+            return item;
+        }
         if (items.containsKey(id)) return items.get(id).icon.copy();
         var loc = Identifier.tryParse(id);
         return loc == null ? ItemStack.EMPTY : BuiltInRegistries.ITEM.getOptional(loc)
                 .map(Item::getDefaultInstance).orElse(ItemStack.EMPTY);
     }
     static String label(String id) {
+        if (id.indexOf('|')>=0) return label(ContainerList.base(id))+"「"+ContainerList.name(id)+"」";
         if (items.containsKey(id)) return items.get(id).name;
         ItemStack s=stack(id);
         return s.isEmpty() ? id : s.getHoverName().getString();
