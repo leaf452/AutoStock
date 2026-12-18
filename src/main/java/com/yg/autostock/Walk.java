@@ -123,8 +123,8 @@ final class Walk {
             leg();
             faceRoute((onRoad()?Vec3.atBottomCenterOf(road.getFirst()):target.center()).subtract(mc.player.position()));
         } else if (onRoad()) {
-            if (road.getFirst().equals(mc.player.blockPosition())) {road.removeFirst();leg();}
-            else if (!SoulRoad.open(mc,road.getFirst()) || age>300 ||
+            if (road.getFirst().equals(mc.player.blockPosition())) leg();
+            else if (!SoulRoad.open(mc,road.getFirst()) || age>200 ||
                     age>20 && !agent.getPathingBehavior().isPathing() && !agent.getCustomGoalProcess().isActive()) {
                 road.clear();leg();
             }

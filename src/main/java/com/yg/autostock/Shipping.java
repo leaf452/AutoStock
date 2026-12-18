@@ -10,6 +10,7 @@ import static com.yg.autostock.Fulfill.Stage;
 /** The physical machine and its paired note block stay locked from the first item until
  * the whole box has been deposited. A submitted pulse has no retry transition. */
 final class Shipping {
+    private enum Delivery { MANUAL, FREIGHT, STATION }
     final Fulfill f;
     Machine machine;
     final Set<Machine> skipped=new HashSet<>();
@@ -19,14 +20,50 @@ final class Shipping {
     ItemStack kind=ItemStack.EMPTY, deposited=ItemStack.EMPTY;
     private boolean verifyLoad, pressed, nextBox;
     private int wait, storeSlot=-1;
+    private int emptyBoxSince=-1;
     private BoxPickup pickup;
     private Node store;
+    private Delivery delivery=Delivery.MANUAL;
     Shipping(Fulfill f) {this.f=f;}
     String location() {
         return (machine==null?"":"装盒 "+machine.box()+" · 音符盒 "+machine.note()+
                 (pressed?" · 已触发":""))+(store==null?"":" · 入库 "+store.p());
     }
     boolean loaded() {return !f.order.boxed.isEmpty();}
+    void acceptCase(int inv) {
+        ItemStack box=ownedBox(inv);
+        if (Slots.fullCase(box).isEmpty()) throw new IllegalStateException("货箱领取的盒子已变化");
+        if (loaded()) throw new IllegalStateException("已有待入库的装货盒");
+        var contents=Slots.contents(box);
+        accept(inv,box,contents,Delivery.FREIGHT);
+        f.order.boxed=f.cargo.manifest(contents);
+        f.checkpoint();
+    }
+    void acceptStationBox(int inv,ItemStack expectedKind,List<ItemStack> contents) {
+        ItemStack box=ownedBox(inv);
+        if (!Slots.boxMatches(box,expectedKind,contents) || !loaded() ||
+                !f.order.boxed.equals(f.cargo.manifest(contents)))
+            throw new IllegalStateException("合成站成品盒与装箱记录不符");
+        accept(inv,expectedKind,contents,Delivery.STATION);
+        f.checkpoint();
+    }
+    private ItemStack ownedBox(int inv) {
+        f.cargo.check();
+        if (inv<0 || inv>=36 || (f.cargo.boxSlot>=0 && f.cargo.boxSlot!=inv) || !f.cargo.original[inv].isEmpty())
+            throw new IllegalStateException("无法确认本单盒子的背包槽位");
+        ItemStack box=f.cargo.inv.getItem(inv);
+        if (box.getCount()!=1 || !Catalog.box(box)) throw new IllegalStateException("背包槽位没有本单盒子");
+        return box;
+    }
+    private void accept(int inv,ItemStack box,List<ItemStack> contents,Delivery source) {
+        if (!manifest.isEmpty() || pressed || store!=null || delivery!=Delivery.MANUAL)
+            throw new IllegalStateException("尚有另一个盒子待处理");
+        kind=box.copy();
+        manifest=contents.stream().map(ItemStack::copy).toList();
+        delivery=source;
+        f.cargo.boxSlot=inv;
+        f.stage=Stage.STORE;
+    }
     void rescan() {
         verifyLoad=false;
         resume();
@@ -73,6 +110,7 @@ final class Shipping {
     }
     void resume() {
         wait=0;
+        emptyBoxSince=-1;
         if (store==null) {full.clear();searched.clear();}
         if (f.stage==Stage.LOAD && !loaded()) skipped.clear();
     }
@@ -84,24 +122,37 @@ final class Shipping {
             throw new IllegalStateException("目标槽位尚未核实 · "+store.p());
     }
     private boolean select() {
+        if (f.line.active()) {
+            var station=f.wh.station;
+            machine=new Machine(station.box3,station.note);
+            return true;
+        }
         if (machine!=null) return true;
-        machine=f.wh.machines.stream().filter(m->!skipped.contains(m))
+        machine=f.wh.machines.stream().filter(m->!skipped.contains(m) && !f.wh.station.contains(new Node(m.box(),m.note())))
                 .min(Comparator.comparingDouble(m->m.box().dist(f.mc.player.position()))).orElse(null);
         if (machine==null) {f.pause("没有可用的空盒，请检查手动打包机");return false;}
         return true;
     }
     private void unavailable(String why) {
         if (f.menu!=null) f.close();
-        if (loaded() || nextBox) {f.pause(why+" · "+machine.box());return;}
+        if (f.line.active() || loaded() || nextBox) {f.pause(why+" · "+machine.box());return;}
         f.order.notes.add("跳过手动打包机 "+machine.box()+" · "+why);
         skipped.add(machine); machine=null;
     }
     void load() {
         if (!select()) return;
+        boolean station=f.line.active();
         P p=machine.box();
         f.status=(verifyLoad?"复核装盒 · ":"混装 · ")+p;
-        if (nextBox && f.level.hasChunkAt(p.pos()) && !(f.level.getBlockState(p.pos()).getBlock() instanceof ShulkerBoxBlock)) {
-            if (++wait>120) f.pause("手动打包机未补空盒 · "+p+"，不会重复触发");
+        if (station && manifest.isEmpty()) {
+            if (emptyBoxSince<0) emptyBoxSince=f.tick;
+            if (f.tick-emptyBoxSince>=200 && f.betweenMenus()) {
+                unavailable("合成站 3 号位未补空盒");return;
+            }
+        }
+        if ((nextBox || (station && manifest.isEmpty())) && f.level.hasChunkAt(p.pos()) &&
+                !(f.level.getBlockState(p.pos()).getBlock() instanceof ShulkerBoxBlock)) {
+            if (!station && ++wait>120) f.pause("手动打包机未补空盒 · "+p+"，不会重复触发");
             return;
         }
         var access=f.open(new Node(p,null),Mode.MACHINE);
@@ -113,14 +164,20 @@ final class Shipping {
         var stacks=Slots.container(f.menu);
         if (stacks.size()!=27) {unavailable("不是标准潜影盒");return;}
         if (manifest.isEmpty()) {
-            if (!Slots.counts(stacks).isEmpty()) {unavailable("盒内已有其他物品");return;}
+            if (!Slots.counts(stacks).isEmpty()) {
+                if (!station) unavailable("盒内已有其他物品");
+                else f.close();
+                return;
+            }
             manifest=stacks;
             kind=new ItemStack(f.level.getBlockState(p.pos()).getBlock().asItem());
-            wait=0; nextBox=false;
+            wait=0;nextBox=false;emptyBoxSince=-1;
         } else check();
         if (verifyLoad) {
             verifyLoad=false;f.close();
-            f.stage=Stage.PLAN;f.checkpoint();return;
+            if (station) f.line.loaded();
+            else f.stage=Stage.PLAN;
+            f.checkpoint();return;
         }
         // First merge compatible partial stacks, regardless of order; then use empty slots.
         for (int pass=0;pass<2;pass++) {
@@ -138,6 +195,12 @@ final class Shipping {
                 Rules.add(f.ready,id,-n);
                 manifest=Slots.container(f.menu);
                 f.order.boxed=f.cargo.manifest(manifest);
+                if (station && manifest.stream().allMatch(s->!s.isEmpty() && s.getCount()==s.getMaxStackSize())) {
+                    f.close();
+                    stationEjected();
+                    f.checkpoint();
+                    return;
+                }
                 f.delay=2;
                 return;
             }
@@ -145,12 +208,19 @@ final class Shipping {
         if (!loaded()) {f.pause("本单物品无法装入空盒 · "+p);return;}
         f.close();verifyLoad=true;
     }
+    private void stationEjected() {
+        var box=kind;
+        var contents=manifest;
+        kind=ItemStack.EMPTY;manifest=List.of();machine=null;
+        pressed=false;nextBox=false;verifyLoad=false;pickup=null;wait=0;emptyBoxSince=-1;
+        f.line.ejected(box,contents);
+    }
     void eject() {
         if (pressed) {f.stage=Stage.PICKUP;return;}
         if (machine==null || !loaded()) throw new IllegalStateException("没有可推出的装货盒");
         var note=machine.note();
         f.status="空手触发音符盒 · "+note;
-        if (f.cargo.free()<1) {f.pause("请留出一个捡盒空位");return;}
+        if (f.cargo.free()<1) {f.pause(f.line.active()?"请留出一个周转空位":"请留出一个捡盒空位");return;}
         if (f.level.hasChunkAt(note.pos()) && f.level.getBlockState(note.pos()).getBlock()!=Blocks.NOTE_BLOCK) {
             f.pause("音符盒已变化 · "+note); return;
         }
@@ -164,6 +234,13 @@ final class Shipping {
             f.pause("触发前机器已变化 · "+machine.box());return;
         }
         f.cargo.emptyHand(f.mc,()->{
+            if (f.line.active()) {
+                f.status="合成站尾盒已触发 · "+note;
+                stationEjected();
+                f.checkpoint();
+                f.use(hit);
+                return;
+            }
             // Persist intent first. From here on, even on interruption, only search/verify.
             pickup=new BoxPickup(f,machine.box(),kind,manifest,9);
             pressed=true; f.stage=Stage.PICKUP;wait=0;
@@ -236,9 +313,16 @@ final class Shipping {
             full.clear();searched.clear();wait=0;
             deposited=ItemStack.EMPTY;
             if (empty!=null) {f.fetch.emptyStored();return;}
+            var completed=delivery;
             kind=ItemStack.EMPTY;
-            manifest=List.of();pressed=false;nextBox=true;pickup=null;
-            f.stage=Stage.PLAN; f.checkpoint();
+            manifest=List.of();pressed=false;nextBox=completed==Delivery.MANUAL;pickup=null;
+            delivery=Delivery.MANUAL;
+            switch (completed) {
+                case MANUAL -> f.stage=Stage.PLAN;
+                case FREIGHT -> f.freight.deposited();
+                case STATION -> f.line.deposited();
+            }
+            f.checkpoint();
             var pending=f.order.clearCompleted(f.db);
             if (f.order.source.equals(AutoStock.lastSource)) {
                 AutoStock.lastTicket=pending;

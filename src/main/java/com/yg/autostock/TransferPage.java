@@ -25,18 +25,21 @@ final class TransferPage extends Page {
     }
     private void summary(int t,Warehouse target) {
         label(13,t,w-28,"普通 "+target.stocked().filter(s->s.mode()==Mode.NORMAL).count()+
-                "   大宗 "+target.stocked().filter(s->s.mode()==Mode.BULK).count()+"   手动打包机 "+target.machines.size()+
-                "   道路 "+target.areas.stream().filter(a->a.mode()==Mode.ROAD).count(),WHITE);
-        label(13,t+16,w-28,"工作台 "+target.tables.size()+"   切石机 "+target.cutters.size()+
+                "   大宗散料 "+target.stocked().filter(s->s.mode()==Mode.BULK && !s.cases()).count()+
+                "   满盒箱 "+target.stocked().filter(Shelf::cases).count()+
+                (target.station.complete()?"   合成站已登记":""),WHITE);
+        label(13,t+13,w-28,"工作台 "+target.tables.size()+"   切石机 "+target.cutters.size()+
                 "   铁砧 "+target.anvils.size()+"   食物点 "+target.food.size()+"   附魔之瓶 "+target.bottles.size()+
                 "   储存区 "+target.areas.stream().filter(a->a.mode()==Mode.STORE).count(),SUB);
+        label(13,t+26,w-28,"手动打包机 "+target.machines.size()+
+                "   道路 "+target.areas.stream().filter(a->a.mode()==Mode.ROAD).count(),SUB);
     }
     @Override void build() {
         if (pending!=null) {
             label(10,35,w-20,Path.of(field).getFileName().toString(),TEAL);
-            tile(8,51,w-16,49,TILE);label(13,56,"当前仓库",SUB);summary(71,wh);
-            tile(8,104,w-16,49,TILE);label(13,109,"导入后",TEAL);summary(124,pending.warehouse());
-            label(10,161,w-20,pending.dimension()+"  ·  "+(pending.settings()==null?"仅仓库":rules?"仓库和备货规则":"保留本机规则"),GOLD);
+            tile(8,51,w-16,56,TILE);label(13,56,"当前仓库",SUB);summary(69,wh);
+            tile(8,111,w-16,56,TILE);label(13,116,"导入后",TEAL);summary(129,pending.warehouse());
+            label(10,175,w-20,pending.dimension()+"  ·  "+(pending.settings()==null?"仅仓库":rules?"仓库和备货规则":"保留本机规则"),GOLD);
             btn(9,b,83,"取消",this::onClose);
             btn(w-148,b,139,"备份并替换当前仓库",()->{
                 var backup=Transfer.install(db,pending,rules);

@@ -31,7 +31,7 @@ final class Surplus {
         f.order.staged.forEach((id,count)->{
             var line=f.order.ticket.lines().get(id);
             int reserved=line==null?0:Math.max(0,line.target()-f.order.stored.getOrDefault(id,0)-
-                    f.order.boxed.getOrDefault(id,0)-f.ready.getOrDefault(id,0));
+                    f.order.boxed.getOrDefault(id,0)-f.order.transit.getOrDefault(id,0)-f.ready.getOrDefault(id,0));
             if (count>reserved) stock.put(id,count-reserved);
         });
         return stock;

@@ -49,7 +49,9 @@ final class Dashboard extends Page {
                 "   附魔之瓶 "+wh.bottles.size(),SUB);
         t+=13;
         var areas=List.of(Mode.BULK,Mode.NORMAL,Mode.STORE,Mode.ROAD);
-        for (var mode:areas) btn(8+step*areas.indexOf(mode),t,step-4,mode.text,()->register(mode)).active=!active();
+        int areaUnit=(inner+4)/(areas.size()+1);
+        for (var mode:areas) btn(8+areaUnit*areas.indexOf(mode),t,areaUnit-4,mode.text,()->register(mode)).active=!active();
+        btn(8+areaUnit*areas.size(),t,inner-areaUnit*areas.size(),"合成站",()->openStation(this));
         var points=List.of(Mode.MACHINE,Mode.TABLE,Mode.CUTTER,Mode.ANVIL,Mode.FOOD,Mode.XP);
         int unit=(inner+4)/points.size();
         for (var mode:points) btn(8+unit*points.indexOf(mode),t+22,unit-4,mode.text,()->register(mode)).active=!active();

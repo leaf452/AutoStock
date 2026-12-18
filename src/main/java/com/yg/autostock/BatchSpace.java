@@ -63,6 +63,11 @@ final class BatchSpace {
         return true;
     }
     boolean fits(Batch plan) {return collect(plan) && plan.make().stream().allMatch(this::run);}
+    // Model the next station batch with its predecessor's intermediate items still in the bag.
+    List<ItemStack> afterPacking(Batch plan,String id) {
+        if (!fits(plan) || !consume(id,plan.produced())) return null;
+        return bag.stream().map(ItemStack::copy).toList();
+    }
     private boolean run(Make make) {
         int limit=gridLimit(make);
         for (int left=make.times();left>0;left-=limit) {

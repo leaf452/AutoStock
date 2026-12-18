@@ -210,11 +210,19 @@ public final class Check {
         wh.anvils.add(new P(2,1,1));wh.bottles.add(p);
         wh.record(new ScanTarget(new Node(p,null),Mode.NORMAL),Map.of("minecraft:experience_bottle",26));
         wh.migrateScans();
+        wh.station.stand=new P(7,2,8);
+        wh.station.input1=Node.pair(new P(9,2,8),new P(9,2,9));
+        var cases=new Area(Mode.BULK,new P(10,1,2),new P(13,1,2));
+        wh.register(cases);
+        wh.record(new ScanTarget(new Node(cases.a(),null),Mode.BULK),Map.of("minecraft:stone",64));
+        wh.record(new ScanTarget(new Node(cases.b(),null),Mode.BULK),Map.of("minecraft:stone",1728),true);
         data.cfg.custom.put("minecraft:book",13);
         data.cfg.renamed.put("minecraft:book|秘密",5);
         data.cfg.noCraft.add("minecraft:iron_block");
         var file=Transfer.export(data,true,false);
         var parsed=Transfer.read(file,data.dimension);
+        eq(parsed.warehouse().station.input1,wh.station.input1);
+        eq(parsed.warehouse().cases("minecraft:stone").size(),1);
         eq(parsed.settings().custom,Map.of());eq(parsed.settings().renamed,Map.of());
         eq(parsed.warehouse().bottles,wh.bottles);eq(parsed.warehouse().anvils,wh.anvils);
         eq(parsed.warehouse().areas,wh.areas);eq(parsed.warehouse().shelves,wh.shelves);
@@ -276,13 +284,23 @@ public final class Check {
         eq(SoulRoad.path(tiles,start,end),List.of());
         for (int i=1;i<=19;i++) tiles.add(new net.minecraft.core.BlockPos(i,10,1));
         var road=SoulRoad.path(tiles,start,end);
-        eq(road.size(),2);eq(road.getFirst().getX(),1);eq(road.getLast().getX(),19);
+        eq(road.size(),4);eq(road.getFirst().getX(),1);eq(road.getLast().getX(),19);
         eq(SoulRoad.path(tiles,start.add(0,0,20),end.add(0,0,20)),List.of());
         for (int z=2;z<=19;z++) tiles.add(new net.minecraft.core.BlockPos(19,10,z));
-        eq(SoulRoad.path(tiles,start,start.add(20,0,20)).size(),3);
+        eq(SoulRoad.path(tiles,start,start.add(20,0,20)).contains(new net.minecraft.core.BlockPos(19,10,1)),true);
+        tiles.clear();
+        for (int x=2;x<=10;x++) tiles.add(new net.minecraft.core.BlockPos(x,x>=6 && x<=8?12:11,3));
+        var steps=SoulRoad.path(tiles,start,start.add(12,0,0));
+        eq(steps.contains(new net.minecraft.core.BlockPos(5,11,3)),true);
+        eq(steps.contains(new net.minecraft.core.BlockPos(6,12,3)),true);
+        eq(steps.contains(new net.minecraft.core.BlockPos(9,11,3)),true);
+        tiles.clear();
+        for (int x=1;x<=6;x++) tiles.add(new net.minecraft.core.BlockPos(x,x<=3?10:11,0));
+        eq(SoulRoad.path(tiles,start,start.add(7,0,0),(from,to)->from.getY()==to.getY()),List.of());
         var wh=new Warehouse();
-        bad(()->wh.register(new Area(Mode.ROAD,new P(0,0,0),new P(1,1,1))));
-        section("optional straight and turning soul roads");
+        wh.register(new Area(Mode.ROAD,new P(0,0,0),new P(1,1,1)));
+        bad(()->wh.register(new Area(Mode.ROAD,new P(0,0,0),new P(1024,1,10))));
+        section("straight, turning and stepped soul roads");
     }
     static void splits() {
         for (int size=1;size<=99;size++) for (int n=1;n<=size;n++) {
@@ -372,6 +390,85 @@ public final class Check {
         eq(space(inventory(4)).largest(pearls,"minecraft:ender_pearl",300,Map.of()).produced(),48);
         section("inventory-limited craft batches");
     }
+    static ItemStack shulker(List<ItemStack> items) {
+        var box=new ItemStack(Items.SHULKER_BOX);
+        box.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(items));
+        return box;
+    }
+    static void bulkAndStation() {
+        String stone="minecraft:stone", slab="minecraft:stone_slab", pearl="minecraft:ender_pearl";
+        int unit=Freight.unit(stone);
+        eq(unit,1728);eq(Freight.unit(pearl),432);
+        var contents=new ArrayList<>(Collections.nCopies(27,new ItemStack(Items.STONE,64)));
+        var full=shulker(contents);
+        var pearls=shulker(Collections.nCopies(27,new ItemStack(Items.ENDER_PEARL,16)));
+        var partial=shulker(contents.subList(0,26));
+        contents.set(19,new ItemStack(Items.STONE,63));
+        var shortBox=shulker(contents);
+        contents.set(19,new ItemStack(Items.COBBLESTONE,64));
+        var mixed=shulker(contents);
+        contents.set(19,new ItemStack(Items.STONE,64));contents.get(19).set(DataComponents.CUSTOM_NAME,Component.literal("only one"));
+        eq(Slots.fullCase(shulker(contents)),"");
+        eq(Slots.fullCase(full),stone);eq(Slots.fullCase(partial),"");eq(Slots.fullCase(mixed),"");
+        eq(Slots.cases(List.of(full,partial,shortBox,mixed,full,pearls,new ItemStack(Items.STONE,64))),
+                Map.of(stone,3456,pearl,432));
+        var wh=new Warehouse();
+        var at=new P(0,64,0);
+        wh.register(new Area(Mode.BULK,at,new P(9,64,0)));
+        var boxes=new ScanTarget(new Node(at,null),Mode.BULK);
+        var supply=new ScanTarget(new Node(new P(2,64,0),null),Mode.BULK);
+        wh.record(boxes,Map.of(stone,2*unit),true);
+        wh.record(supply,Map.of(stone,1));
+        wh.record(new ScanTarget(new Node(new P(3,64,0),null),Mode.BULK),Map.of(stone,unit),true);
+        wh.record(new ScanTarget(new Node(new P(4,64,0),null),Mode.BULK),Map.of(pearl,432),true);
+        eq(wh.byItem(stone).node(),supply.node());eq(wh.cases(stone).size(),2);
+        eq(StationPlan.feeds(Map.of(stone,unit-1),wh),Map.of());
+        eq(StationPlan.feeds(Map.of(stone,unit),wh),Map.of(stone,1));
+        eq(StationPlan.feeds(Map.of(stone,unit*2+15,pearl,800),wh),Map.of(stone,2,pearl,1));
+        eq(StationPlan.feeds(Map.of(stone,unit*20),wh),Map.of(stone,3));
+        wh.record(boxes,Map.of(),true);eq(Freight.count(wh,stone),unit);
+        eq(Data.JSON.fromJson("{}",Warehouse.class).station.complete(),false);
+        Station station=wh.station;
+        station.input1=Node.pair(at,new P(1,64,0));station.stand=new P(1,64,0);
+        bad(station::validate);station.stand=new P(1,65,0);
+        station.box1=new P(11,64,0);station.box2=new P(12,64,0);station.box3=new P(13,64,0);
+        station.input2=new Node(new P(11,65,0),null);station.output=new Node(new P(12,65,0),null);
+        station.note=new P(13,65,0);station.table=new P(14,65,0);station.cutter=new P(15,65,0);
+        eq(station.complete(),true);eq(wh.excluded(new Node(new P(1,64,0),null)),true);
+        wh.prune();eq(wh.shelves.containsKey(at),false);
+        eq(StationPlan.large(4*unit,unit,0,0),false);
+        eq(StationPlan.large(4*unit+1,unit,0,0),true);
+        eq(StationPlan.large(5*unit,unit,unit,0),false);
+        eq(StationPlan.large(4*432+1,432,0,0),true);
+        var bag=inventory(12);
+        var cut=new Recipe("cut",slab,2,Tool.CUTTER,List.of(List.of(stone)));
+        var supplies=Map.of(stone,normal(3*unit),slab,normal(10*unit));
+        var planner=new Planner(Map.of(slab,List.of(cut)),Set.of(Tool.CUTTER),supplies,Map.of(),Set.of());
+        var program=new StationPlan(slab,5*unit+1,planner,bag,bag.toArray(ItemStack[]::new),8,Map.of());
+        while (program.next()) {}
+        eq(program.produced,5*unit+1);eq(program.materials,Map.of(stone,4321));
+        eq(program.batches.size()>5,true);
+        var limited=new StationPlan(slab,9*unit,planner,bag,bag.toArray(ItemStack[]::new),8,Map.of());
+        while (limited.next()) {}
+        eq(limited.produced,6*unit);eq(limited.materials,Map.of(stone,3*unit));
+        var receipts=new StationOutput();
+        receipts.begin(List.of(full,ItemStack.EMPTY,ItemStack.EMPTY));
+        receipts.expect(full,Slots.contents(full),Map.of(stone,unit));
+        eq(receipts.verify(List.of(full,ItemStack.EMPTY,ItemStack.EMPTY)),false);
+        try {receipts.verify(List.of(full,full,full));throw new AssertionError("ambiguous delivery");}
+        catch (IllegalStateException ok) {n++;}
+        eq(receipts.verify(List.of(full,ItemStack.EMPTY,full)),true);
+        eq(receipts.pending.keySet(),Set.of(2));
+        receipts.expect(partial,Slots.contents(partial),Map.of(stone,26*64));
+        eq(receipts.verify(List.of(full,partial,full)),true);eq(receipts.space(),false);
+        receipts.picked(1,12);eq(receipts.carried.get(12).counts(),Map.of(stone,26*64));
+        receipts.check(List.of(full,ItemStack.EMPTY,full));
+        var order=new Order(new Ticket(Map.of(stone,new Line(unit*2+3,0,unit*2+3,"")),Map.of()),"demo");
+        order.transit.put(stone,unit);order.boxed=Map.of(stone,unit);
+        eq(order.need(stone,Map.of()),3);eq(order.toStore(),2L*unit+3);
+        order.deposit(at,0);eq(order.need(stone,Map.of()),3);
+        section("bulk cases, station feeds, output receipts");
+    }
     static void vanilla() throws Exception {
         SharedConstants.tryDetectVersion();Bootstrap.bootStrap();
         var files=net.minecraft.world.level.storage.LevelStorageSource.createDefault(Path.of("tests","scratch"))
@@ -383,6 +480,7 @@ public final class Check {
         init.setAccessible(true);
         init.invoke(server);
         try {
+        bulkAndStation();
         var base=new ItemStack(Items.COBBLESTONE,12);
         var live=base.copyWithCount(18);
         eq(Cargo.delta(base,live),6);eq(Cargo.delta(base,base.copyWithCount(10)),-1);

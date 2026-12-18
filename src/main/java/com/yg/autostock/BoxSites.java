@@ -21,7 +21,8 @@ final class BoxSites {
     }
     boolean needsSneak(P site) {return container(f.level.getBlockState(site.pos().below()).getBlock());}
     private boolean machine(P p) {
-        return f.wh.machines.stream().anyMatch(m->m.box().equals(p) || m.note().equals(p));
+        return f.wh.station.contains(new Node(p,null)) ||
+                f.wh.machines.stream().anyMatch(m->m.box().equals(p) || m.note().equals(p));
     }
     private boolean clear(P site,boolean here) {
         var w=f.level;

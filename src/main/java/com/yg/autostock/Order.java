@@ -17,6 +17,8 @@ final class Order {
     final List<Stored> boxes=new ArrayList<>();
     final List<String> notes=new ArrayList<>();
     Map<String,Integer> boxed=Map.of();
+    // Sealed cases in transit, including verified output still in the station chest.
+    final Map<String,Integer> transit=new LinkedHashMap<>();
     final Map<String,Integer> staged=new LinkedHashMap<>();
     Order(Ticket ticket,String source) {this.ticket=ticket;this.source=source;}
     void deposit(P p,int slot) {
@@ -45,7 +47,7 @@ final class Order {
     Progress progress(String id,Map<String,Integer> loose) {
         Line l=ticket.lines().get(id);
         int in=stored.getOrDefault(id,0);
-        int pending=boxed.getOrDefault(id,0)+staged.getOrDefault(id,0)+loose.getOrDefault(id,0);
+        int pending=boxed.getOrDefault(id,0)+staged.getOrDefault(id,0)+transit.getOrDefault(id,0)+loose.getOrDefault(id,0);
         int missing=Math.max(0,l.target()-in-pending);
         int base=Math.max(0,Math.min(l.target(),l.original())-in-pending);
         return new Progress(in,pending,missing,base,missing-base);
@@ -84,7 +86,7 @@ final class Order {
         }
         lines.add("已忽略 · "+describe(ticket.ignored()));
         Map<String,Integer> extra=new LinkedHashMap<>(),left=new LinkedHashMap<>();
-        var total=sum(sum(stored,boxed),sum(staged,loose));
+        var total=sum(sum(stored,boxed),sum(staged,sum(transit,loose)));
         total.forEach((id,n)-> {
             int rest=n-(ticket.lines().containsKey(id)?ticket.lines().get(id).target():0);
             if (rest>0) (crafted.containsKey(id)?extra:left).put(id,rest);
@@ -96,6 +98,7 @@ final class Order {
         if (!loose.isEmpty()) lines.add("背包散货 · "+describe(loose));
         if (!staged.isEmpty()) lines.add("储存区暂存 · "+describe(staged));
         if (!boxed.isEmpty()) lines.add("未入库盒 · "+describe(boxed));
+        if (!transit.isEmpty()) lines.add("整盒待转存 · "+describe(transit));
         for (int i=0;i<boxes.size();i++) {
             Stored b=boxes.get(i);
             lines.add("第 "+(i+1)+" 盒  ·  "+b.p+"  第 "+(b.slot+1)+" 格");

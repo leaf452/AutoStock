@@ -54,8 +54,11 @@ final class Transfer {
             require(bundle!=null && FORMAT.equals(bundle.format()) && bundle.warehouse()!=null,"不是支持的 AutoStock 交接文件");
             require(dimension.equals(bundle.dimension()),"维度不匹配，请前往 "+bundle.dimension());
             var wh=bundle.warehouse();
+            require(wh.station!=null,"合成站记录无效");
+            wh.station.validate();
             require(wh.areas.size()<=4096 && wh.shelves.size()<=100000,"货区或货位过多");
             var check=new Warehouse();
+            check.station=wh.station;
             for (var a:wh.areas) {point(a.a());point(a.b());check.register(a);}
             for (var m:wh.machines) {
                 point(m.box());point(m.note());require(!m.box().equals(m.note()),"手动打包机坐标重叠");check.register(m);
@@ -65,7 +68,7 @@ final class Transfer {
             wh.shelves.forEach((p,s)->{
                 node(s.node());
                 require(p.equals(s.node().p()) && s.mode().supply() && s.quantity()>=0 && s.warning()!=null &&
-                        !s.item().isBlank() && ids.add(s.item()) && !wh.excluded(s.node()) &&
+                        !s.item().isBlank() && (s.cases()?s.mode()==Mode.BULK:ids.add(s.item())) && !wh.excluded(s.node()) &&
                         wh.areas.stream().anyMatch(a->a.mode()==s.mode() && s.node().in(a)),"货位无效或重复 · "+p);
             });
             for (var t:wh.retry) {node(t.node());require(t.mode().supply(),"重试记录类型无效");}

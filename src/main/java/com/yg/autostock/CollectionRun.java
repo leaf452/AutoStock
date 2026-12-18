@@ -35,10 +35,12 @@ final class CollectionRun {
         f.delay=3;
         return true;
     }
-    private boolean bulk() {return shelf.mode()==Mode.BULK;}
+    private boolean bulk() {return shelf.mode()==Mode.BULK && !shelf.cases();}
     // Hoppers and other players can change the shelf. Only verified transfers count toward the order.
     boolean refreshSupply() {
-        var counts=Slots.supply(Slots.container(f.menu),shelf.mode());
+        if (shelf.mode()==Mode.BULK && !Freight.correctType(f,shelf)) return false;
+        var items=Slots.container(f.menu);
+        var counts=shelf.cases()?Slots.cases(items):Slots.supply(items,shelf.mode());
         if (counts.size()>1 || !counts.isEmpty() && !counts.containsKey(id)) return false;
         remaining=counts.getOrDefault(id,0);
         if (remaining>0) {emptySince=0;observedGone=false;}
@@ -58,7 +60,8 @@ final class CollectionRun {
     void emptyStored() {
         box=null;
         update(remaining,false);
-        if (f.take.getOrDefault(id,0)>0) phase=Phase.CHECK;
+        if (f.take.getOrDefault(id,0)>0 && shelf.cases()) reset();
+        else if (f.take.getOrDefault(id,0)>0) phase=Phase.CHECK;
         else complete();
         f.checkpoint();
     }
@@ -94,9 +97,17 @@ final class CollectionRun {
     }
     void run() {
         if (box!=null) {box.run();return;}
+        if (shelf==null && f.take.isEmpty()) {f.advance();return;}
         if (shelf==null) {
-            id=Collections.min(f.take.keySet(), Comparator.comparingDouble(k->f.wh.byItem(k).node().dist(f.mc.player.position())));
-            shelf=f.wh.byItem(id);
+            for (var entry:f.take.entrySet()) {
+                var source=Freight.source(f,entry.getKey(),entry.getValue());
+                if (source==null) {
+                    f.pause("没有可用的散料货位 · "+Catalog.label(entry.getKey())+"，请检查大宗补盒位");return;
+                }
+                if (shelf==null || source.node().dist(f.mc.player.position())<shelf.node().dist(f.mc.player.position())) {
+                    id=entry.getKey();shelf=source;
+                }
+            }
         }
         if (phase==Phase.REFILL) {refill();return;}
         f.status=(phase==Phase.CHECK?"核对货位 · ":"领取 · ")+Catalog.label(id)+" "+shelf.node().p();
@@ -110,14 +121,21 @@ final class CollectionRun {
                 if (emptySince!=0 && !(f.level.getBlockState(shelf.node().p().pos()).getBlock() instanceof ShulkerBoxBlock)) {
                     phase=Phase.REFILL;return;
                 }
+                if (shelf.cases()) {f.wh.warn(shelf.node(),f.error);f.db.save();reset();return;}
                 fail(f.error);return;
             }
         }
         if (!refreshSupply()) {
+            if (shelf.cases()) {f.wh.warn(shelf.node(),"满盒箱类型或货物变化");f.db.save();f.close();reset();return;}
             if (phase==Phase.MOVE) {f.pause("供货物品不符 · "+shelf.node().p());return;}
             f.wh.warn(shelf.node(),"供货物品不符"); f.db.save();fail("供货物品不符");return;
         }
         int left=f.take.getOrDefault(id,0);
+        if (shelf.cases() && (remaining==0 || left<Freight.unit(id))) {
+            update(remaining,false);f.close();
+            if (left==0) complete(); else reset();
+            return;
+        }
         if (phase==Phase.CHECK && (left==0 || remaining==0 || f.extras.needsSpace())) {
             update(remaining,false);f.close();
             if (left>0) f.replan(); else complete();
@@ -146,6 +164,10 @@ final class CollectionRun {
             var slot=f.menu.getSlot(i);
             if (slot.container instanceof net.minecraft.world.entity.player.Inventory || slot.getItem().isEmpty()) continue;
             ItemStack src=slot.getItem();
+            if (shelf.cases()) {
+                if (id.equals(Slots.fullCase(src))) {boxed=i;break;}
+                continue;
+            }
             if (!bulk() && Catalog.box(src)) {
                 if (boxed<0 && Slots.counts(Slots.contents(src)).containsKey(id)) boxed=i;
                 continue;

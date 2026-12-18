@@ -77,6 +77,7 @@ final class Workshop {
             var result=f.open(new Node(station,null),cutting()?Mode.CUTTER:Mode.TABLE);
             if (result==Task.Access.WAIT) return;
             if (result==Task.Access.FAILED) {
+                if (f.line.active()) {f.pause("合成站设备无法使用 · "+station+" · "+f.error);return;}
                 f.failedStations.add(station);
                 f.order.notes.add("工作站不可用 · "+station+" · "+f.error);
                 f.replan(); return;
@@ -235,6 +236,12 @@ final class Workshop {
         }
         f.extras.tableCleared();
         if (failed!=null) {
+            if (f.line.active()) {
+                var why=failed;
+                if (f.menu!=null) f.close();
+                reset();
+                f.pause("合成站 · "+why+"，请核对配方和工作站后继续");return;
+            }
             f.disabled.add(work.recipe().name());
             f.order.notes.add(Catalog.label(work.recipe().result())+" · "+failed+" · "+station);
             f.replan();return;

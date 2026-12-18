@@ -25,6 +25,8 @@ public final class AutoStock implements ClientModInitializer {
     private static ClientLevel world;
     private static Mode mode;
     private static P first;
+    private record StationPick(StationPage page, StationPage.Point point) {}
+    private static StationPick stationPick;
     private static boolean heldLeft, heldRight;
     private static String configError="";
     static Catalog.Book book;
@@ -83,7 +85,7 @@ public final class AutoStock implements ClientModInitializer {
     static void start(Task next) {
         if (active()) throw new IllegalStateException("请先完成当前任务");
         next.walk.beginTask();
-        task=next; mode=null; first=null;
+        task=next; mode=null; first=null; stationPick=null;
         Minecraft.getInstance().gui.setScreen(null);
         if (next instanceof Fulfill f)
             say("已开始备货 · "+f.order.ticket.lines().size()+" 种，目标 "+f.order.ticket.count()+" 件");
@@ -103,13 +105,27 @@ public final class AutoStock implements ClientModInitializer {
     static void register(Mode type) {
         if (active()) throw new IllegalStateException("任务期间不能更改登记");
         Minecraft.getInstance().gui.setScreen(null);
-        mode=type; first=null;
+        mode=type; first=null; stationPick=null;
         say(mode.text+" · "+(mode.point() ? "瞄准后右键登记" :
                 mode==Mode.MACHINE ? "潜行＋使用选潜影盒，潜行＋攻击选音符盒" :
                         "潜行＋使用选第一角，潜行＋攻击选第二角"));
     }
-    static void cancelRegistration() {mode=null;first=null;say("已取消登记");}
-    static boolean registering() {return mode!=null;}
+    static void register(StationPage page,StationPage.Point point) {
+        if (active() || !page.current()) throw new IllegalArgumentException("现在无法更改合成站登记");
+        var mc=Minecraft.getInstance();
+        mc.gui.setScreen(null);
+        mode=null;first=null;
+        heldRight=mc.options.keyUse.isDown();
+        stationPick=new StationPick(page,point);
+        say(point.label+" · "+point.instruction()+" · 打开首页可取消");
+    }
+    static void cancelRegistration() {mode=null;first=null;stationPick=null;say("已取消登记");}
+    static boolean registering() {return mode!=null || stationPick!=null;}
+    static boolean boundTo(ClientLevel level) {return level==world && configError.isEmpty();}
+    static void openStation(Dashboard dashboard) {
+        mode=null;first=null;stationPick=null;
+        dashboard.show(new StationPage(dashboard));
+    }
     private static P looking(Minecraft mc) {
         if (mc.hitResult instanceof BlockHitResult hit && hit.getType()==HitResult.Type.BLOCK)
             return P.of(hit.getBlockPos());
@@ -129,6 +145,7 @@ public final class AutoStock implements ClientModInitializer {
             if (!supported(block,mode) || !intact(world,n)) throw new IllegalArgumentException("请瞄准"+mode.text+"容器");
             if (db.world.depot.machines.stream().anyMatch(m->n.has(m.box())))
                 throw new IllegalArgumentException("不能使用手动打包机的盒位");
+            if (db.world.depot.station.contains(n)) throw new IllegalArgumentException("不能使用合成站的容器");
             p=n.p();
         } else if (mode==Mode.ANVIL ? !(block instanceof AnvilBlock) :
                 block!=(mode==Mode.TABLE ? Blocks.CRAFTING_TABLE : Blocks.STONECUTTER))
@@ -152,6 +169,21 @@ public final class AutoStock implements ClientModInitializer {
         var mc=Minecraft.getInstance();
         if (!left && active() && task.meal.using()) return true;
         if (left?heldLeft:heldRight) return true;
+        if (!left && stationPick!=null && mc.player!=null && mc.gui.screen()==null) {
+            var pick=stationPick;
+            if (active() || !pick.page.current()) {
+                stationPick=null;
+                return false;
+            }
+            heldRight=true;
+            try {
+                pick.page.select(pick.point,mc);
+                stationPick=null;
+                say("已登记 · "+pick.point.label);
+                mc.gui.setScreen(pick.page);
+            } catch(Exception ex) {say(ex.getMessage());}
+            return true;
+        }
         if (!left && mode!=null && mode.point() && mc.player!=null && mc.level==world) {
             heldRight=true;
             try {station(mc);} catch(Exception ex) {say(ex.getMessage());}
@@ -183,7 +215,7 @@ public final class AutoStock implements ClientModInitializer {
 
     static void bind(Minecraft mc) {
         if (active()) task.stopWorld();
-        task=null;mode=null;first=null;world=mc.level;Stockroom.clear();
+        task=null;mode=null;first=null;stationPick=null;world=mc.level;Stockroom.clear();
         heldLeft=false;heldRight=false;book=null;Slots.synced=null;lastTicket=null;result="";lastSource="";
         if (world!=null && mc.player!=null) {
             try {

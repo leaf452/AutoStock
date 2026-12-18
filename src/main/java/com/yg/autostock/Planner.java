@@ -95,6 +95,17 @@ final class Planner {
     private Source source(String id) {
         return id.equals(excludedSource)?null:sources.get(id);
     }
+    // Each scheduled station batch reserves finite stock before planning its successor.
+    Planner after(Map<String,Integer> taken) {
+        var left=new LinkedHashMap<>(sources);
+        taken.forEach((id,n)->left.computeIfPresent(id,(key,s)->s.bulk?s:
+                new Source(Math.max(0,s.count-n),false,s.blocked)));
+        return new Planner(recipes,stations,left,preferences,disabled,noCraft);
+    }
+    int usable(String id) {
+        var stock=sources.get(id);
+        return stock==null?0:stock.usable();
+    }
     private int remaining(String id, State s) {
         Source src = source(id);
         return src == null ? 0 : Math.max(0, src.usable()-s.take.getOrDefault(id,0));

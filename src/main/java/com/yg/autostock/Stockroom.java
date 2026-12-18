@@ -105,7 +105,8 @@ final class Stockroom extends Page {
             case CREATIVE -> Comparator.comparingInt(s->Catalog.creativeIndex(s.item()));
             case ID -> Comparator.comparing(Shelf::item);
         };
-        return wh.stocked().filter(s->s.mode()==section && (!warningsOnly || warning(s))).filter(s->{
+        return wh.shelves.values().stream().filter(s->s.mode()==section && !wh.excluded(s.node()))
+                .filter(s->warningsOnly?warning(s):s.cases() || (s.quantity()>0 && !s.missing())).filter(s->{
                     if (key.isEmpty()) return true;
                     var e=Catalog.items.get(s.item());
                     return ((e==null?s.item():e.search())+" "+s.node().p()+" "+s.status()).contains(key);
@@ -150,8 +151,8 @@ final class Stockroom extends Page {
             var shelf=entries.get(j);String id=shelf.item();
             g.item(Catalog.items.containsKey(id)?Catalog.items.get(id).icon():Catalog.stack(id),a+3,t+2);
             boolean bulk=shelf.mode()==Mode.BULK;
-            if (bulk) g.fill(a+2,t+2,a+7,t+4,0xff72ffe0);
-            else {
+            if (bulk) g.fill(a+2,t+2,a+7,t+4,shelf.cases()?0xfff8cf84:0xff72ffe0);
+            if (!bulk || shelf.cases()) {
                 String num=quantity(shelf.quantity());
                 g.text(font,num,a+22-font.width(num),t+13,WHITE);
             }
@@ -161,8 +162,9 @@ final class Stockroom extends Page {
             }
             if (j==hovered) {
                 String label=Catalog.label(id);
-                String state=bulk ? "大宗 · "+shelf.status() : "普通 · "+shelf.quantity()+" 个"+
-                        (warning(shelf)?" · "+shelf.status():"");
+                String state=bulk && !shelf.cases() ? "散料潜影盒 · "+shelf.status() :
+                        (shelf.cases()?"满盒箱 · ":"普通 · ")+shelf.quantity()+" 件"+
+                                (warning(shelf)?" · "+shelf.status():"");
                 tip(g,mx,my,label,"§7"+id,"§b"+state,"§e"+shelf.node().p()+"  ·  高亮容器");
             }
         }

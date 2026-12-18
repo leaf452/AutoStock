@@ -274,7 +274,7 @@ final class BoxRun {
     }
     void verifyEmpty() {transition(Phase.VERIFY_EMPTY);}
     private void restoreBox() {
-        var a=f.open(source,Mode.NORMAL);
+        var a=f.open(source,fetch.shelf.mode());
         if (a==Task.Access.WAIT) return;
         if (a==Task.Access.FAILED) {f.pause("无法重新打开原箱 · "+location());return;}
         var current=f.menu.getSlot(originalSlot).getItem();

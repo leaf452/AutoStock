@@ -49,6 +49,15 @@ abstract class Task {
     boolean canEatNow() {return true;}
     boolean beforeStep() {return true;}
     boolean betweenMenus() {return pending==null && menu==null;}
+    P fixedStand(Node n) {return null;}
+    boolean atStand(P p) {
+        if (!mc.player.blockPosition().equals(p.pos())) {
+            if (!walk.stand(p.pos())) error="无法到达合成站工作位 · "+p;
+            return false;
+        }
+        if (walk.active()) {walk.stop();resetAim();}
+        return mc.player.onGround() && mc.player.getDeltaMovement().horizontalDistanceSqr()<.0004;
+    }
     void beforeMeal() {}
     String info() {return status;}
     boolean ownsScreen() {
@@ -169,12 +178,15 @@ abstract class Task {
     /** Require the player's real crosshair and a fresh ray from the eye to agree. */
     BlockHitResult aim(Node n) {
         error="";
+        P fixed=fixedStand(n);
+        if (fixed!=null && !atStand(fixed)) return null;
         if (!n.equals(nearTarget) || n.dist(mc.player.position())>100) {nearTarget=n;nearTicks=0;}
         if (++nearTicks>150) {walk.stop();error="无法找到可点击的站位";return null;}
         BlockHitResult hit=walk.hit(n);
         if (jumping!=null && !jumping.equals(n)) resetAim();
         if (jumping!=null && (!mc.player.onGround() || airTicks<2)) return airborne(n,hit);
         if (hit==null) {
+            if (fixed!=null) {error="合成站工作位视线受阻或距离过远 · "+n.p();return null;}
             var high=walk.jumpHit(n);
             if (high!=null) {
                 if (walk.active()) {walk.stop();resetAim();}

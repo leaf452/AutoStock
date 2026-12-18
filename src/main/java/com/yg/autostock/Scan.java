@@ -2,6 +2,7 @@ package com.yg.autostock;
 
 import java.util.*;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.level.block.ChestBlock;
 import static com.yg.autostock.Warehouse.*;
 
 final class Scan extends Task {
@@ -49,6 +50,8 @@ final class Scan extends Task {
         f.problems.forEach((p,s)->{
             for (var a:f.affected.get(p)) mark(a).problems.add(p);
             queue.remove(p);failed.remove(p);
+            var old=wh.shelves.get(p);
+            if (old!=null && old.cases()) wh.warn(old.node(),s);
             if (done.add(p)) { conflict++;lines.add("冲突 · "+p+" · "+s); }
         });
         for (Shelf old : wh.shelves.values()) {
@@ -114,7 +117,7 @@ final class Scan extends Task {
             return;
         }
         var n=target.node();
-        if (wh.excluded(n)) {target=null; return;}
+        if (wh.excluded(n)) {failed.remove(n.p());target=null; return;}
         status="核对 "+n.p();
         switch (open(n,target.mode())) {
             case WAIT -> {}
@@ -127,8 +130,10 @@ final class Scan extends Task {
                 } else record("失败 · "+error);
             }
             case READY -> {
-                Map<String,Integer> counts=Slots.supply(Slots.container(menu),target.mode());
-                String result=wh.record(target,counts);
+                var stacks=Slots.container(menu);
+                boolean cases=target.mode()==Mode.BULK && level.getBlockState(n.p().pos()).getBlock() instanceof ChestBlock;
+                Map<String,Integer> counts=cases?Slots.cases(stacks):Slots.supply(stacks,target.mode());
+                String result=wh.record(target,counts,cases);
                 close(); record(result);
             }
         }

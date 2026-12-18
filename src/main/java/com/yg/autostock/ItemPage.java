@@ -293,18 +293,24 @@ final class Preview extends Page {
         hint="已忽略 "+(ids.size()-amounts.size())+" 种";
         if (!amounts.isEmpty()) {
             List<String> missing=new ArrayList<>();
-            if (wh.machines.isEmpty()) missing.add("手动打包机");
+            boolean stationReady=wh.station.complete();
+            if (!stationReady && wh.machines.isEmpty()) missing.add("手动打包机");
             if (wh.areas.stream().noneMatch(a->a.mode()==Warehouse.Mode.STORE)) missing.add("储存区");
             boolean needTable=false,needCut=false;
             var recipes=AutoStock.recipes().recipes;
             if (named && wh.anvils.isEmpty() && amounts.keySet().stream().anyMatch(k->!plain.contains(k) && k.contains("|"))) missing.add("铁砧");
             for (var entry:amounts.entrySet()) {
+                if (stationReady || needTable && needCut) break;
                 String id=ContainerList.base(entry.getKey());
                 if (db.cfg.noCraft.contains(id)) continue;
                 var s=wh.byItem(id);
                 int target;
                 try {target=number(entry.getValue(),true);} catch (IllegalArgumentException ex) {continue;}
-                if (CUSTOM.equals(source) ? target==0 : s!=null && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=target)) continue;
+                boolean available=s!=null && !s.missing() && s.warning().isBlank();
+                long finite=wh.cases(id).stream().mapToLong(Warehouse.Shelf::quantity).sum();
+                if (available && s.mode()==Warehouse.Mode.NORMAL) finite+=s.quantity();
+                boolean enoughStock=(available && s.mode()==Warehouse.Mode.BULK) || finite>=target;
+                if (CUSTOM.equals(source)?target==0:enoughStock) continue;
                 var r=recipes.getOrDefault(id,List.of());
                 if (r.isEmpty()) continue;
                 boolean table=r.stream().anyMatch(v->v.tool()==Planner.Tool.TABLE);

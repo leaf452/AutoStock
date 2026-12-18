@@ -49,11 +49,14 @@ final class Warehouse {
         }
         double dist(Vec3 v) { return Math.min(p.dist(v),other==null? Double.MAX_VALUE:other.dist(v)); }
     }
-    record Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning) {
-        Shelf update(int n, boolean absent) { return new Shelf(node,mode,item,n,absent,""); }
-        Shelf warn(String s) { return new Shelf(node,mode,item,quantity,missing,s); }
+    record Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning, boolean cases) {
+        Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning) {
+            this(node,mode,item,quantity,missing,warning,false);
+        }
+        Shelf update(int n, boolean absent) { return new Shelf(node,mode,item,n,absent,"",cases); }
+        Shelf warn(String s) { return new Shelf(node,mode,item,quantity,missing,s,cases); }
         String status() { return missing ? "缺失 · 请重扫" : !warning.isEmpty() ? warning :
-                mode==Mode.BULK ? "可供货" : "× "+quantity; }
+                mode==Mode.BULK && !cases ? "可供货" : "× "+quantity; }
     }
     record ScanTarget(Node node, Mode mode) {}
     static final class ScanMark {
@@ -94,6 +97,7 @@ final class Warehouse {
 
     List<Area> areas = new ArrayList<>();
     List<Machine> machines = new ArrayList<>();
+    Station station = new Station();
     List<P> tables = new ArrayList<>(), cutters = new ArrayList<>(), food = new ArrayList<>(), anvils = new ArrayList<>();
     List<P> bottles = new ArrayList<>();
     Map<P,Shelf> shelves = new LinkedHashMap<>();
@@ -127,8 +131,8 @@ final class Warehouse {
     void register(Area area) {
         if (!area.mode.supply() && area.mode!=Mode.STORE && area.mode!=Mode.ROAD)
             throw new IllegalArgumentException("区域类型无效");
-        if (area.mode==Mode.ROAD && (area.a.y!=area.b.y || area.volume()>16384))
-            throw new IllegalArgumentException("请在同一层分段选路，每段最多 16384 格");
+        if (area.mode==Mode.ROAD && area.volume()>16384)
+            throw new IllegalArgumentException("请分段选路，每段选区最多 16384 格");
         if (area.volume()>500000) throw new IllegalArgumentException("选区过大，请分区登记");
         for (Area r : areas) if (r.mode==area.mode && r.volume()==area.volume() && r.contains(area.a) && r.contains(area.b))
             throw new IllegalArgumentException("这个选区已经登记");
@@ -136,13 +140,15 @@ final class Warehouse {
         prune();
     }
     void register(Machine m) {
+        if (station.contains(new Node(m.box,m.note)))
+            throw new IllegalArgumentException("不能使用合成站的盒位或音符盒");
         if (machines.stream().anyMatch(x->x.box.equals(m.box) || x.note.equals(m.note)))
             throw new IllegalArgumentException("该盒位或音符盒已配对，请先删除旧记录");
         machines.add(m);
         prune();
     }
     boolean excluded(Node n) {
-        return machines.stream().anyMatch(m->n.has(m.box)||n.has(m.note)) ||
+        return station.contains(n) || machines.stream().anyMatch(m->n.has(m.box)||n.has(m.note)) ||
                 tables.stream().anyMatch(n::has) || cutters.stream().anyMatch(n::has) || food.stream().anyMatch(n::has) ||
                 anvils.stream().anyMatch(n::has) ||
                 areas.stream().anyMatch(a->a.mode==Mode.STORE && n.in(a));
@@ -155,11 +161,15 @@ final class Warehouse {
         retry.removeIf(t->excluded(t.node) || areas.stream().noneMatch(a->t.mode==a.mode && t.node.in(a)));
     }
     java.util.stream.Stream<Shelf> stocked() {
-        return shelves.values().stream().filter(s->!s.item.isBlank() && s.quantity>0 && !s.missing);
+        return shelves.values().stream().filter(s->!s.item.isBlank() && s.quantity>0 && !s.missing &&
+                !station.contains(s.node));
     }
     Shelf byItem(String item) {
-        for (Shelf s : shelves.values()) if (s.item.equals(item)) return s;
+        for (Shelf s : shelves.values()) if (!s.cases && s.item.equals(item) && !station.contains(s.node)) return s;
         return null;
+    }
+    List<Shelf> cases(String item) {
+        return stocked().filter(s->s.cases && s.item.equals(item) && s.warning.isBlank() && !excluded(s.node)).toList();
     }
     void set(Shelf s) { shelves.put(s.node.p,s); }
     void warn(Node n, String why) {
@@ -167,15 +177,22 @@ final class Warehouse {
         if (old!=null) set(old.warn(why));
     }
     String record(ScanTarget target, Map<String,Integer> counts) {
+        return record(target,counts,false);
+    }
+    String record(ScanTarget target, Map<String,Integer> counts, boolean cases) {
         Node n=target.node;
         Mode kind=target.mode;
         if (excluded(n)) return "已排除 · 非供货容器";
         Shelf old=shelves.get(n.p);
         if (counts.size()>1) {warn(n,"混放多种物品");return "冲突 · 混放多种物品";}
         if (old!=null && old.mode!=kind) {warn(n,"货区类型冲突");return "冲突 · 货区类型不同";}
+        if (old!=null && old.cases!=cases) {
+            set(old.update(0,false).warn("大宗容器类型变化"));
+            return "冲突 · 大宗容器类型变化";
+        }
         if (counts.isEmpty()) {
             if (old!=null && !old.item.isBlank() && kind==Mode.BULK)
-                set(new Shelf(n,kind,old.item,0,old.missing,"空盒 · 待复扫"));
+                set(new Shelf(n,kind,old.item,0,false,cases?"没有纯满盒":"空盒 · 待复扫",cases));
             else shelves.remove(n.p);
             return "空箱";
         }
@@ -183,16 +200,16 @@ final class Warehouse {
         if (old!=null && !old.item.isEmpty() && !old.item.equals(id) && (old.quantity>0 || old.mode==Mode.BULK)) {
             warn(n,"物品发生变化"); return "冲突 · 原绑定 "+old.item+"，现为 "+id;
         }
-        Shelf other=byItem(id);
+        Shelf other=cases?null:byItem(id);
         if (other!=null && !other.node.p.equals(n.p)) {
             if (other.mode==Mode.NORMAL && other.quantity==0) shelves.remove(other.node.p);
             else return "冲突 · "+id+" 已登记在 "+other.node.p;
         }
-        set(new Shelf(n,kind,id,counts.get(id),false,""));
-        return "成功 · "+id+" × "+counts.get(id);
+        set(new Shelf(n,kind,id,counts.get(id),false,"",cases));
+        return "成功 · "+(cases?"满盒箱 · ":"")+id+" × "+counts.get(id);
     }
     static boolean supported(Block b,Mode kind) {
-        if (kind==Mode.BULK) return b instanceof ShulkerBoxBlock;
+        if (kind==Mode.BULK) return b instanceof ShulkerBoxBlock || b instanceof ChestBlock;
         if (b instanceof ChestBlock || b instanceof BarrelBlock) return true;
         if (kind==Mode.STORE) return false;
         return b instanceof ShulkerBoxBlock || b instanceof HopperBlock || b instanceof DispenserBlock;
@@ -219,7 +236,7 @@ final class Warehouse {
                 Block b=world.getBlockState(p.pos()).getBlock();
                 if (!supported(b,region.mode)) return;
                 Node n=node(world,p);
-                if (storage && (food.stream().anyMatch(n::has) || bottles.stream().anyMatch(n::has))) return;
+                if (storage && (station.contains(n) || food.stream().anyMatch(n::has) || bottles.stream().anyMatch(n::has))) return;
                 if (!storage && excluded(n)) return;
                 if (!intact(world,n)) {
                     if (n.other!=null && !world.hasChunkAt(n.other.pos())) f.missing(n.other,region);

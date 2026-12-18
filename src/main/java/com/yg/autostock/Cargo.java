@@ -12,6 +12,7 @@ final class Cargo {
     final ItemStack[] original=new ItemStack[36], expected=new ItemStack[36];
     int hand;
     int boxSlot=-1;
+    final BitSet sealed=new BitSet(36);
     int reservedHotbar=-1, reservedStorage=-1;
     Set<String> named=Set.of();
     String key(ItemStack stack) {
@@ -42,7 +43,7 @@ final class Cargo {
         return live.getCount()-base.getCount();
     }
     int owned(int i) {
-        if (i==boxSlot) return 0;
+        if (i==boxSlot || sealed.get(i)) return 0;
         int n=delta(original[i],inv.getItem(i));
         if (n<0) throw new IllegalStateException("原有物品发生变化 · 背包第 "+(i+1)+" 格");
         return n;
@@ -244,6 +245,14 @@ final class Cargo {
             expected[i]=inv.getItem(i).copy();
         }
         check();
+    }
+    void feed(Minecraft mc,AbstractContainerMenu menu,int invSlot,int dest) {
+        if (!sealed.get(invSlot) || !original[invSlot].isEmpty() || boxSlot>=0 ||
+                Slots.fullCase(inv.getItem(invSlot)).isEmpty())
+            throw new IllegalStateException("待投盒未核实");
+        boxSlot=invSlot;
+        try {move(mc,menu,Slots.playerSlot(menu,invSlot),dest,1,false);}
+        finally {boxSlot=-1;}
     }
     /** Reserve at least one pickup slot, including when the initial hotbar is full. */
     void emptyHand(Minecraft mc,Runnable action) {

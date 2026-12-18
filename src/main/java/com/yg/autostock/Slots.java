@@ -30,6 +30,28 @@ final class Slots {
         box.getOrDefault(DataComponents.CONTAINER,ItemContainerContents.EMPTY).copyInto(copy);
         return copy;
     }
+    static String fullCase(ItemStack box) {
+        if (box.isEmpty() || !Catalog.box(box)) return "";
+        return fullCase(contents(box));
+    }
+    private static String fullCase(List<ItemStack> contents) {
+        ItemStack first=contents.getFirst();
+        if (first.isEmpty()) return "";
+        int max=first.getMaxStackSize();
+        for (ItemStack stack:contents)
+            if (stack.isEmpty() || stack.getCount()!=max || !same(first,stack)) return "";
+        return Catalog.id(first);
+    }
+    static Map<String,Integer> cases(List<ItemStack> stacks) {
+        Map<String,Integer> result=new LinkedHashMap<>();
+        for (ItemStack box:stacks) {
+            if (box.isEmpty() || !Catalog.box(box)) continue;
+            var inside=contents(box);
+            String id=fullCase(inside);
+            if (!id.isEmpty()) Rules.add(result,id,inside.size()*inside.getFirst().getCount()*box.getCount());
+        }
+        return result;
+    }
     static Map<String,Integer> supply(List<ItemStack> stacks,Warehouse.Mode mode) {
         if (mode!=Warehouse.Mode.NORMAL) return counts(stacks);
         Map<String,Integer> result=new LinkedHashMap<>();
