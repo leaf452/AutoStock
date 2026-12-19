@@ -27,7 +27,11 @@ public final class Check {
         for (int size:new int[]{1,16,64}) {
             eq(Page.adjust(1,size,27,true),27*size);
             eq(Page.adjust(1,size,1,true),size);
-            eq(Page.adjust(1,size,1,false),size+1);
+            eq(Page.adjust(1,size,1,false),size==1?2:size);
+            eq(Page.adjust(1,size,27,false),27*size);
+            eq(Page.adjust(2,size,27,false),27*size+2);
+            eq(Page.adjust(27*size,size,27,false),54*size);
+            eq(Page.adjust(Page.adjust(size,size,-1,false),size,27,false),27*size);
             eq(Page.adjust(27*size,size,1,false),28*size);
             eq(Page.adjust(28*size,size,-27,false),size);
             eq(Page.adjust(size,size,-27,false),1);
@@ -197,6 +201,11 @@ public final class Check {
         home.cfg.noCraft.add("minecraft:stick");home.settings();
         eq(new Data(home.base).cfg.noCraft,Set.of("minecraft:stick"));
         eq(Data.JSON.fromJson("{}",Data.Config.class).noCraft,Set.of());
+        eq(Data.JSON.fromJson("{}",Data.Config.class).fastCraft,true);
+        home.cfg.fastCraft=false;home.settings();
+        eq(new Data(home.base).cfg.fastCraft,false);
+        home.cfg.fastCraft=true;home.settings();
+        eq(new Data(home.base).cfg.fastCraft,true);
         section("scan, pairing, overlap, disk");
     }
     static void transfer() throws Exception {
@@ -418,15 +427,38 @@ public final class Check {
         var boxes=new ScanTarget(new Node(at,null),Mode.BULK);
         var supply=new ScanTarget(new Node(new P(2,64,0),null),Mode.BULK);
         wh.record(boxes,Map.of(stone,2*unit),true);
+        eq(CollectionRun.looseSource(wh,stone,false),null);
+        eq(CollectionRun.looseSource(wh,stone,true),null);
+        eq(BoxRun.canBorrow(wh.shelves.get(at)),false);
         wh.record(supply,Map.of(stone,1));
+        eq(CollectionRun.looseSource(wh,stone,false).node(),supply.node());
+        eq(CollectionRun.looseSource(wh,stone,true).node(),supply.node());
+        eq(BoxRun.canBorrow(wh.byItem(stone)),false);
+        eq(BoxRun.canBorrow(new Shelf(supply.node(),Mode.NORMAL,stone,unit,false,"")),true);
         wh.record(new ScanTarget(new Node(new P(3,64,0),null),Mode.BULK),Map.of(stone,unit),true);
         wh.record(new ScanTarget(new Node(new P(4,64,0),null),Mode.BULK),Map.of(pearl,432),true);
         eq(wh.byItem(stone).node(),supply.node());eq(wh.cases(stone).size(),2);
         eq(StationPlan.feeds(Map.of(stone,unit-1),wh),Map.of());
         eq(StationPlan.feeds(Map.of(stone,unit),wh),Map.of(stone,1));
         eq(StationPlan.feeds(Map.of(stone,unit*2+15,pearl,800),wh),Map.of(stone,2,pearl,1));
-        eq(StationPlan.feeds(Map.of(stone,unit*20),wh),Map.of(stone,3));
-        wh.record(boxes,Map.of(),true);eq(Freight.count(wh,stone),unit);
+        eq(StationPlan.feeds(Map.of(stone,unit*20),wh),Map.of(stone,20));
+        wh.record(boxes,Map.of(),true);eq(wh.cases(stone).size(),2);
+        wh.record(new ScanTarget(new Node(new P(3,64,0),null),Mode.BULK),Map.of(),true);
+        eq(wh.cases(stone).size(),2);
+        eq(StationPlan.feeds(Map.of(stone,unit*20+1),wh),Map.of(stone,20));
+        eq(CollectionRun.looseSource(wh,stone,false).node(),supply.node());
+        eq(wh.record(boxes,Map.of(pearl,432),true).startsWith("冲突"),true);
+        eq(wh.cases(stone).size(),1);
+        wh.record(boxes,Map.of(stone,unit),true);
+        eq(wh.cases(stone).size(),2);
+        eq(new Shelf(boxes.node(),Mode.BULK,stone,0,false,"没有纯满盒",true).caseSource(),true);
+        eq(new Shelf(boxes.node(),Mode.BULK,stone,0,true,"",true).caseSource(),false);
+        eq(new Data.Config().refillMillis,4000);
+        eq(BootCare.BATCH,10);eq(ExperienceRun.BATCH,5);
+        var boots=new ItemStack(Items.IRON_BOOTS);
+        boots.setDamageValue(boots.getMaxDamage()-1);eq(BootCare.low(boots),false);
+        boots.setDamageValue(boots.getMaxDamage()/5);eq(BootCare.repaired(boots),true);
+        boots.setDamageValue(boots.getMaxDamage()/5+1);eq(BootCare.repaired(boots),false);
         eq(Data.JSON.fromJson("{}",Warehouse.class).station.complete(),false);
         Station station=wh.station;
         station.input1=Node.pair(at,new P(1,64,0));station.stand=new P(1,64,0);
@@ -469,6 +501,34 @@ public final class Check {
         order.deposit(at,0);eq(order.need(stone,Map.of()),3);
         section("bulk cases, station feeds, output receipts");
     }
+    static void fastCraft() {
+        String log="minecraft:oak_log",planks="minecraft:oak_planks";
+        var recipe=new Recipe("planks",planks,4,Tool.TABLE,List.of(List.of(log),List.of()));
+        var run=new Make(recipe,List.of(log,""),160);
+        var next=new Make(recipe,run.inputs(),96);
+        var shortRun=new Make(recipe,run.inputs(),32);
+        var oak=new ItemStack(Items.OAK_LOG,64);
+        var full=List.of(oak,ItemStack.EMPTY);
+        eq(Workshop.matchesRefill(run,next,full,full),true);
+        eq(Workshop.matchesRefill(run,next,full,List.of(oak.copyWithCount(12),ItemStack.EMPTY)),true);
+        eq(Workshop.matchesRefill(run,shortRun,full,full),true);
+        eq(BatchSpace.gridLimit(shortRun),32);
+        eq(Workshop.matchesRefill(run,null,full,full),false);
+        eq(Workshop.matchesRefill(run,next,full,List.of(ItemStack.EMPTY,ItemStack.EMPTY)),false);
+        eq(Workshop.matchesRefill(run,next,full,List.of(oak,oak)),false);
+        eq(Workshop.matchesRefill(run,next,full,List.of(new ItemStack(Items.BIRCH_LOG),ItemStack.EMPTY)),false);
+        var custom=oak.copy();custom.set(DataComponents.CUSTOM_NAME,Component.literal("private"));
+        eq(Workshop.matchesRefill(run,next,full,List.of(custom,ItemStack.EMPTY)),false);
+        eq(Workshop.matchesRefill(run,new Make(recipe,List.of("minecraft:birch_log",""),12),full,full),false);
+        var cut=new Recipe("cut",planks,4,Tool.CUTTER,recipe.slots());
+        eq(Workshop.matchesRefill(run,new Make(cut,run.inputs(),40),full,full),false);
+        var remainder=new Make(recipe,List.of("minecraft:milk_bucket",""),2);
+        var buckets=List.of(new ItemStack(Items.MILK_BUCKET),ItemStack.EMPTY);
+        eq(Workshop.matchesRefill(remainder,remainder,buckets,buckets),false);
+        var ing=new Make(recipe,List.of(log,log),64);
+        eq(Workshop.matchesRefill(ing,ing,List.of(oak,oak),full),true);
+        section("fast crafting, refill and tail guards");
+    }
     static void vanilla() throws Exception {
         SharedConstants.tryDetectVersion();Bootstrap.bootStrap();
         var files=net.minecraft.world.level.storage.LevelStorageSource.createDefault(Path.of("tests","scratch"))
@@ -481,6 +541,7 @@ public final class Check {
         init.invoke(server);
         try {
         bulkAndStation();
+        fastCraft();
         var base=new ItemStack(Items.COBBLESTONE,12);
         var live=base.copyWithCount(18);
         eq(Cargo.delta(base,live),6);eq(Cargo.delta(base,base.copyWithCount(10)),-1);

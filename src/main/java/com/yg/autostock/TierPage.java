@@ -55,7 +55,7 @@ final class TierPage extends Page {
         tile(9,b-38,w-18,30,TILE);
         pager(8,b);
         btn(101,b,57,"新增档",()->{edits.add(new Edit(new Tier(3,Unit.BOX,2,Unit.STACK)));page=(edits.size()-1)/rows;refresh();});
-        btn(161,b,70,"恢复默认",()->{edits.clear();defaults().forEach(t->edits.add(new Edit(t)));seconds="3";refresh();});
+        btn(161,b,70,"恢复默认",()->{edits.clear();defaults().forEach(t->edits.add(new Edit(t)));seconds="4";refresh();});
         btn(w-68,b,60,"保存",this::save);
         hint="点单位在个、组、盒之间切换 · 1 盒 = 27 组";
     }

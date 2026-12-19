@@ -48,7 +48,7 @@ final class StationPlan {
     static Map<String,Integer> feeds(Map<String,Integer> need,Warehouse wh) {
         var boxes=new LinkedHashMap<String,Integer>();
         need.forEach((id,n)->{
-            int amount=Math.min(n,Freight.count(wh,id))/Freight.unit(id);
+            int amount=wh.cases(id).isEmpty()?0:n/Freight.unit(id);
             if (amount>0) boxes.put(id,amount);
         });
         var result=new LinkedHashMap<String,Integer>();

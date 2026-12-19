@@ -12,41 +12,36 @@ final class Freight {
     private final Fulfill f;
     private final Map<String,Integer> requested=new LinkedHashMap<>();
     private final Map<Integer,String> carried=new LinkedHashMap<>();
+    private final Set<P> tried=new HashSet<>();
+    private List<Shelf> sources=List.of();
+    private long emptySince;
     private Shelf shelf;
     private boolean feeding;
     private String direct;
     Freight(Fulfill f) {this.f=f;}
     static int unit(String id) {return 27*Catalog.size(id);}
-    static int count(Warehouse wh,String id) {
-        return (int)Math.min(Integer.MAX_VALUE,wh.cases(id).stream().mapToLong(Shelf::quantity).sum());
-    }
     static boolean correctType(Fulfill f,Shelf s) {
         var block=f.level.getBlockState(s.node().p().pos()).getBlock();
         return s.cases()?block instanceof ChestBlock:block instanceof ShulkerBoxBlock;
     }
-    static Shelf nearest(Fulfill f,String id) {
-        return f.wh.cases(id).stream().min(Comparator.comparingDouble(s->s.node().dist(f.mc.player.position()))).orElse(null);
-    }
-    static Shelf source(Fulfill f,String id,int n) {
-        if (n>=unit(id)) {
-            var s=nearest(f,id);
-            if (s!=null) return s;
-        }
-        var s=f.wh.byItem(id);
-        return s!=null && !f.wh.excluded(s.node()) && (f.line.active() ||
-                !s.missing() && s.warning().isEmpty())?s:null;
-    }
     boolean busy() {return direct!=null || !carried.isEmpty() || f.stage==Stage.FREIGHT;}
     void direct(String id,int amount) {
+        if (Preview.CUSTOM.equals(f.order.source) || !f.order.ticket.lines().containsKey(id) ||
+                f.cargo.named.contains(id) || amount<unit(id) || amount>f.order.need(id,f.ready))
+            throw new IllegalStateException("仅允许将本单所需的整盒现货直接交付");
         direct=id;
         request(Map.of(id,amount/unit(id)),false);
     }
-    void supply(Map<String,Integer> cases) {request(cases,true);}
+    void supply(Map<String,Integer> cases) {
+        if (!f.line.active() || !f.wh.station.complete())
+            throw new IllegalStateException("满盒原料只能投到已登记的合成站");
+        request(cases,true);
+    }
     private void request(Map<String,Integer> cases,boolean station) {
         if (!carried.isEmpty()) throw new IllegalStateException("仍有未交接的满盒");
         feeding=station;
         requested.clear();requested.putAll(cases);
-        shelf=null;f.stage=Stage.FREIGHT;
+        shelf=null;sources=List.of();tried.clear();f.stage=Stage.FREIGHT;
     }
     Map<Integer,String> load() {return Collections.unmodifiableMap(carried);}
     void handed(int inv) {
@@ -55,6 +50,8 @@ final class Freight {
     }
     private void releaseShelf(String warning) {
         if (f.menu!=null) f.close();else f.resetAccess();
+        tried.add(shelf.node().p());
+        emptySince=0;
         if (!warning.isEmpty()) {
             f.wh.warn(shelf.node(),warning);
             f.order.notes.add("跳过满盒箱 · "+shelf.node().p()+" · "+warning);
@@ -75,8 +72,16 @@ final class Freight {
         }
         String id=requested.keySet().iterator().next();
         if (shelf==null) {
-            shelf=nearest(f,id);
-            if (shelf==null) {requested.remove(id);return;}
+            // Keep this trip's bindings for a safe recheck after a pause.
+            if (sources.isEmpty() || !sources.getFirst().item().equals(id)) {
+                sources=f.wh.cases(id);tried.clear();
+            }
+            shelf=sources.stream().filter(s->!tried.contains(s.node().p()))
+                    .min(Comparator.comparingDouble(s->s.node().dist(f.mc.player.position()))).orElse(null);
+            if (shelf==null) {
+                tried.clear();
+                f.pause("大宗满盒暂不可用 · "+Catalog.label(id)+" · 请检查供货后继续");return;
+            }
         }
         f.status="领取大宗满盒 · "+Catalog.label(id)+" · "+shelf.node().p();
         var access=f.open(shelf.node(),Mode.BULK);
@@ -90,7 +95,17 @@ final class Freight {
             releaseShelf("满盒箱内货物有变化");return;
         }
         int available=counts.getOrDefault(id,0);
-        if (available==0) {f.wh.set(shelf.update(0,false));releaseShelf("");return;}
+        if (available==0) {
+            if (emptySince==0) {
+                emptySince=System.nanoTime();
+                shelf=shelf.update(0,false);f.wh.set(shelf);
+            }
+            f.status="等待大宗箱补满盒 · "+Catalog.label(id)+" · "+shelf.node().p();
+            if ((System.nanoTime()-emptySince)/1_000_000>=f.refillMillis) releaseShelf("");
+            else f.delay=3;
+            return;
+        }
+        emptySince=0;
         for (int i=0;i<items.size();i++) {
             ItemStack box=items.get(i);
             if (!id.equals(Slots.fullCase(box))) continue;
@@ -106,7 +121,7 @@ final class Freight {
             add(requested,id,-1);add(f.order.obtained,id,n);
             if (!feeding) add(f.order.transit,id,n);
             shelf=shelf.update(available-n,false);f.wh.set(shelf);
-            if (!requested.containsKey(id) || available==n) releaseShelf("");
+            if (!requested.containsKey(id)) releaseShelf("");
             f.delay=Math.max(f.delay,3);f.checkpoint();return;
         }
         releaseShelf("找不到完整纯盒");

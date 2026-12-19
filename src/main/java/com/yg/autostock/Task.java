@@ -37,16 +37,19 @@ abstract class Task {
     private int nearTicks;
     AbstractContainerMenu menu;
     final Meal meal;
+    final BootCare boots;
     Task(Minecraft mc,Data db) {
         this.mc=mc; this.db=db; level=mc.level; wh=db.world.depot;
         walk=new Walk(mc);
         meal=new Meal(this);
+        boots=new BootCare(this);
     }
     abstract void step();
     void checkpoint() {}
     void onResume() {}
     void onEnd() {}
     boolean canEatNow() {return true;}
+    boolean canRepairNow() {return canEatNow();}
     boolean beforeStep() {return true;}
     boolean betweenMenus() {return pending==null && menu==null;}
     P fixedStand(Node n) {return null;}
@@ -74,6 +77,7 @@ abstract class Task {
             pause("其他界面已打开"); return;
         }
         if (menu!=null && mc.player.containerMenu!=menu) {
+            if (boots.active()) {resetAccess();pause("维护靴子时容器已关闭，请核对后继续");return;}
             if (meal.active()) {resetAccess();pause("食物容器已关闭，请核对后继续");return;}
             if (!lostMenu()) { pause("容器已关闭，请核对 "+position());return; }
         }
@@ -87,7 +91,11 @@ abstract class Task {
             landing=false;
         }
         if (meal.active()) {meal.run();return;}
+        if (boots.active()) {boots.run();return;}
         if (!beforeStep()) return;
+        if (betweenMenus() && canRepairNow() && boots.due()) {
+            beforeMeal();resetAccess();boots.start();return;
+        }
         if (pending==null && menu==null && canEatNow() && meal.due()) {
             beforeMeal();walk.stop();resetAccess();meal.start();return;
         }
@@ -98,6 +106,7 @@ abstract class Task {
     void pause(String why) {
         if (finished) return;
         paused=true; reason=why;
+        boots.release();
         meal.release();
         walk.endTask();
         checkpoint();
@@ -108,13 +117,17 @@ abstract class Task {
         if (mc.level!=level || mc.player==null || !mc.player.isAlive() || mc.player.isSpectator())
             throw new IllegalStateException("世界或玩家状态不符");
         if (!mc.player.containerMenu.getCarried().isEmpty()) throw new IllegalStateException("请先处理光标上的物品");
-        if (menu!=null && menu!=mc.player.containerMenu && !lostMenu())
-            throw new IllegalStateException("上次操作未核实，请检查 "+position());
-        if (!meal.active()) onResume();
+        if (menu!=null && menu!=mc.player.containerMenu) {
+            if (boots.active()) resetAccess();
+            else if (!lostMenu()) throw new IllegalStateException("上次操作未核实，请检查 "+position());
+        }
+        if (boots.active()) boots.resume();
+        else if (!meal.active()) onResume();
         walk.beginTask();
         paused=false; reason=""; resetAim();
     }
     void finish(String summary) {
+        boots.release();
         meal.release();
         walk.endTask();
         status=summary; finished=true; paused=false;
@@ -125,7 +138,7 @@ abstract class Task {
         if (menu!=null && mc.player!=null && mc.player.containerMenu==menu && menu.getCarried().isEmpty()) close();
         finish("任务已停止 · 请按记录核对货物");
     }
-    void stopWorld() { meal.release();walk.endTask(); paused=true; reason="已离开世界，请核对物品"; checkpoint(); }
+    void stopWorld() { boots.release();meal.release();walk.endTask(); paused=true; reason="已离开世界，请核对物品"; checkpoint(); }
     void resetAccess() {
         nearTarget=null;nearTicks=0;
         menu=null; pending=null; wanted=null; waiting=0; resetAim(); walk.stop();walk.clearRetries();

@@ -28,7 +28,7 @@ foreach($dest in @('api','libs','args','isolated\mods')) {
 $mods = Get-ChildItem -LiteralPath "$Instance\mods" -File -Filter '*.jar'
 $compile = @()
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-foreach($pattern in @('fabric-api-*+26.3.jar','*litematica-fabric-26.3-*.jar','*malilib-fabric-26.3-*.jar','*baritone*fabric*1.20.0*.jar')) {
+foreach($pattern in @('fabric-api-*+26.3.jar','*litematica-fabric-26.3-*.jar','*malilib-fabric-26.3-*.jar','*baritone*fabric*1.20.0*.jar','*modmenu-21*.jar')) {
     $m = @($mods | Where-Object {$_.Name -like $pattern})
     if($m.Count -ne 1) {throw "Expected one $pattern in mods, found $($m.Count)"}
     $mod = $m[0]
@@ -78,7 +78,7 @@ function Build-JavaSource([string]$Set, [string]$ToJar) {
         Write-Host "Created $ToJar"
     }
 }
-$artifact = "$dir\libs\autostock-$version.jar"
+$artifact = "$dir\libs\autostock-$version-mc26.3.jar"
 Build-JavaSource 'main' $artifact
 if ($Test) {
     Build-JavaSource 'test' ''

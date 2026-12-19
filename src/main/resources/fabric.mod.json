@@ -1,11 +1,22 @@
 {
   "schemaVersion": 1,
   "id": "autostock",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "name": "AutoStock 自动备货",
+  "authors": ["leaf_4"],
+  "license": "MIT",
+  "icon": "assets/autostock/icon.png",
+  "contact": {
+    "homepage": "https://github.com/leaf452/AutoStock",
+    "issues": "https://github.com/leaf452/AutoStock/issues",
+    "sources": "https://github.com/leaf452/AutoStock"
+  },
   "description": "登记仓库，扫描货位，按投影或清单取料、合成、打包并入库。",
   "environment": "client",
-  "entrypoints": { "client": ["com.yg.autostock.AutoStock"] },
+  "entrypoints": {
+    "client": ["com.yg.autostock.AutoStock"],
+    "modmenu": ["com.yg.autostock.MenuLink"]
+  },
   "mixins": ["autostock.mixins.json"],
   "jars": [
     { "file": "META-INF/jars/fabric-api-base.jar" },

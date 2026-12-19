@@ -109,7 +109,7 @@ final class StationRun {
         for (var entry:plan.materials.entrySet()) {
             var id=entry.getKey();
             int rest=entry.getValue()-feeds.getOrDefault(id,0)*Freight.unit(id);
-            if (rest>0 && f.wh.byItem(id)==null) {
+            if (rest>0 && CollectionRun.looseSource(f.wh,id,false)==null) {
                 f.order.issues.put(plan.item,"缺少散料货位 · "+Catalog.label(id)+" × "+rest);
                 finish();return;
             }
@@ -125,9 +125,8 @@ final class StationRun {
         var request=new LinkedHashMap<String,Integer>();
         lanes.forEach((id,lane)->{
             if (lane.toFetch>0 && (lane.units==0 || lane.units<plan.batches.getFirst().take().getOrDefault(id,0))) {
-                int boxes=Math.min(lane.toFetch,Freight.count(f.wh,id)/Freight.unit(id));
-                lane.toFetch=boxes;
-                if (boxes>0) request.put(id,Math.min(27-lane.expected.size(),boxes));
+                int boxes=Math.min(27-lane.expected.size(),lane.toFetch);
+                if (boxes>0) request.put(id,boxes);
             }
         });
         if (request.isEmpty()) return false;

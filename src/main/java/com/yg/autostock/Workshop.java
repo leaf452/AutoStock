@@ -19,6 +19,7 @@ final class Workshop {
     private boolean selected;
     private String failed;
     private List<ItemStack> grid=List.of();
+    private List<ItemStack> submitted=List.of();
     private CraftBalance balance;
     private ItemStack outputStack=ItemStack.EMPTY;
     private int previous=-1,stable,settling;
@@ -30,7 +31,7 @@ final class Workshop {
     boolean busy() {return phase!=Phase.OPEN;}
     void reset() {
         station=null;work=null;phase=Phase.OPEN;index=0;done=0;wait=0;selected=false;
-        failed=null;grid=List.of();balance=null;outputStack=ItemStack.EMPTY;
+        failed=null;grid=List.of();submitted=List.of();balance=null;outputStack=ItemStack.EMPTY;
         previous=-1;stable=0;settling=0;detached=false;
         cursor=ItemStack.EMPTY;cursorTicks=0;
     }
@@ -111,6 +112,7 @@ final class Workshop {
         f.extras.balanced();
         settling=0;
         if (!f.cargo.alignWorkshop(inv)) {
+            submitted=List.of();
             if (grid.stream().allMatch(ItemStack::isEmpty)) {
                 f.pause("玩家原有物品数量或组件不符");return false;
             }
@@ -219,22 +221,55 @@ final class Workshop {
         done=n;
         Rules.add(f.order.crafted,work.recipe().result(),n*outputStack.getCount());
         f.extras.balanced();
+        submitted=grid;
         balance=now;grid=after;phase=Phase.CLEAN;
     }
     private void reject(String why) {
         failed=why; phase=Phase.CLEAN;
     }
-    private void clear() {
-        for (int i=0;i<grid.size();i++) if (!grid.get(i).isEmpty()) {
-            var from=grid.get(i);
-            int dest=f.cargo.destination(f.menu,from,1);
-            if (dest<0) dest=Slots.destination(f.menu,from,true,-1);
-            if (dest<0) {f.pause("请为退回的原料留出背包空位");return;}
-            int n=Math.min(from.getCount(),Slots.capacity(f.menu.getSlot(dest),from));
-            Slots.move(f.mc,f.menu,input(i),dest,n,false);
-            grid=snapshot();f.delay=2;return;
+    // A confirmed QUICK_MOVE can leave all or part of the next grid in place.
+    // Check components as well as registry names before trusting another mod's refill.
+    static boolean matchesRefill(Make work,Make next,List<ItemStack> before,List<ItemStack> now) {
+        if (next==null || !next.recipe().equals(work.recipe()) || !next.inputs().equals(work.inputs()) ||
+                before.size()!=work.inputs().size() || now.size()!=before.size()) return false;
+        boolean any=false;
+        for (int i=0;i<now.size();i++) {
+            var old=before.get(i);
+            if (!old.isEmpty() && old.getItem().getCraftingRemainder()!=null) return false;
+            var stack=now.get(i);
+            if (stack.isEmpty()) continue;
+            if (old.isEmpty() || !Slots.same(old,stack) || !Catalog.id(stack).equals(next.inputs().get(i))) return false;
+            any=true;
         }
-        f.extras.tableCleared();
+        return any;
+    }
+    private boolean canContinue(Make next) {
+        if (!f.db.cfg.fastCraft || detached || done<=0 || failed!=null || f.extras.pendingAtTable() ||
+                !matchesRefill(work,next,submitted,grid)) return false;
+        var bag=f.cargo.loose();
+        return f.ready.entrySet().stream().allMatch(e->bag.getOrDefault(e.getKey(),0)>=e.getValue());
+    }
+    private void putBack(int i,int amount) {
+        var from=grid.get(i);
+        int dest=f.cargo.destination(f.menu,from,1);
+        if (dest<0) dest=Slots.destination(f.menu,from,true,-1);
+        if (dest<0) {f.pause("请为退回的原料留出背包空位");return;}
+        int n=Math.min(amount,Slots.capacity(f.menu.getSlot(dest),from));
+        Slots.move(f.mc,f.menu,input(i),dest,n,false);
+        grid=snapshot();f.delay=2;
+    }
+    private void clear() {
+        Make rest=work.times()>done?new Make(work.recipe(),work.inputs(),work.times()-done):null;
+        Make next=rest!=null?rest:f.make.stream().skip(1).findFirst().orElse(null);
+        boolean keep=canContinue(next);
+        if (!keep) submitted=List.of();
+        // A final short batch must not consume a full refill. Return only the excess.
+        int limit=keep?BatchSpace.gridLimit(next):0;
+        for (int i=0;i<grid.size();i++) {
+            int excess=grid.get(i).getCount()-limit;
+            if (excess>0) {putBack(i,excess);return;}
+        }
+        if (!keep) f.extras.tableCleared();
         if (failed!=null) {
             if (f.line.active()) {
                 var why=failed;
@@ -247,7 +282,7 @@ final class Workshop {
             f.replan();return;
         }
         f.make.removeFirst();
-        if (work.times()>done) f.make.addFirst(new Make(work.recipe(),work.inputs(),work.times()-done));
+        if (rest!=null) f.make.addFirst(rest);
         if (!detached && f.menu!=null && !f.make.isEmpty() && f.make.getFirst().recipe().tool()==work.recipe().tool()) {
             P open=station;
             reset();
@@ -257,6 +292,11 @@ final class Workshop {
             grid=snapshot();
             balance=new CraftBalance(f.cargo.inventory(),grid);
             phase=Phase.INPUT;
+            if (keep) {
+                // Preserve an already selected stonecutting recipe, or select it again in fill().
+                if (cutting() && correct(f.menu.getSlot(output()).getItem())) selected=true;
+                fill();
+            }
             return;
         }
         if (f.menu!=null) f.close();

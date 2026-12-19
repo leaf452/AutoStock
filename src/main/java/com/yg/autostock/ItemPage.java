@@ -307,9 +307,8 @@ final class Preview extends Page {
                 int target;
                 try {target=number(entry.getValue(),true);} catch (IllegalArgumentException ex) {continue;}
                 boolean available=s!=null && !s.missing() && s.warning().isBlank();
-                long finite=wh.cases(id).stream().mapToLong(Warehouse.Shelf::quantity).sum();
-                if (available && s.mode()==Warehouse.Mode.NORMAL) finite+=s.quantity();
-                boolean enoughStock=(available && s.mode()==Warehouse.Mode.BULK) || finite>=target;
+                int loose=id.equals(entry.getKey()) && !wh.cases(id).isEmpty()?target%Freight.unit(id):target;
+                boolean enoughStock=loose==0 || available && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=loose);
                 if (CUSTOM.equals(source)?target==0:enoughStock) continue;
                 var r=recipes.getOrDefault(id,List.of());
                 if (r.isEmpty()) continue;

@@ -75,16 +75,28 @@ final class ExperienceRun {
         if (p.experienceLevel>=cost) {f.close();anvil.start();return;}
         slot=f.cargo.inv.getFreeSlot();
         if (slot<0) {failed("背包没有临时空位");return;}
-        amount=0;
+        amount=take(f,f.cargo,slot,BATCH);
+        refresh(f,source);
+        f.close();
+        if (amount==0) {source=null;return;}
+        before=p.experienceLevel;progress=p.experienceProgress;pitch=p.getXRot();
+        batch=f.cargo.inv.getItem(slot).copy();
+        left=amount;wait=0;phase=Phase.THROW;
+    }
+    static int take(Task f,Cargo bag,int slot,int limit) {
+        int amount=0;
         int target=Slots.playerSlot(f.menu,slot);
-        for (int i=0;i<f.menu.slots.size() && amount<BATCH;i++) {
+        for (int i=0;i<f.menu.slots.size() && amount<limit;i++) {
             var s=f.menu.getSlot(i);
             ItemStack stack=s.getItem();
-            if (s.container==f.cargo.inv || !stack.is(Items.EXPERIENCE_BOTTLE) || !s.mayPickup(p)) continue;
-            int n=Math.min(BATCH-amount,Math.min(stack.getCount(),Slots.capacity(f.menu.getSlot(target),stack)));
+            if (s.container==bag.inv || !stack.is(Items.EXPERIENCE_BOTTLE) || !s.mayPickup(f.mc.player)) continue;
+            int n=Math.min(limit-amount,Math.min(stack.getCount(),Slots.capacity(f.menu.getSlot(target),stack)));
             if (n<=0) continue;
-            f.cargo.move(f.mc,f.menu,i,target,n,false);amount+=n;
+            bag.move(f.mc,f.menu,i,target,n,false);amount+=n;
         }
+        return amount;
+    }
+    static void refresh(Task f,Node source) {
         var shelf=f.wh.shelves.get(source.p());
         if (shelf!=null && shelf.node().equals(source) && shelf.item().equals("minecraft:experience_bottle")) {
             var remaining=Slots.supply(Slots.container(f.menu),shelf.mode());
@@ -93,11 +105,6 @@ final class ExperienceRun {
             else f.wh.warn(source,"附魔之瓶点物品变化");
             f.db.save();
         }
-        f.close();
-        if (amount==0) {source=null;return;}
-        before=p.experienceLevel;progress=p.experienceProgress;pitch=p.getXRot();
-        batch=f.cargo.inv.getItem(slot).copy();
-        left=amount;wait=0;phase=Phase.THROW;
     }
     private void launch() {
         var p=f.mc.player;

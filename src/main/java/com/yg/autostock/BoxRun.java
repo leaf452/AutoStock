@@ -34,7 +34,11 @@ final class BoxRun {
     private ItemStack returned=ItemStack.EMPTY;
     private BoxPickup pickup;
     private String blocked="";
+    static boolean canBorrow(Shelf source) {
+        return source!=null && source.mode()==Mode.NORMAL && !source.cases();
+    }
     BoxRun(CollectionRun fetch,int slot) {
+        if (!canBorrow(fetch.shelf)) throw new IllegalStateException("仅允许借出普通货区的原料盒");
         this.fetch=fetch;f=fetch.f;
         source=fetch.shelf.node();originalSlot=slot;
         kind=f.menu.getSlot(slot).getItem().copy();

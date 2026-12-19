@@ -122,7 +122,7 @@ public final class AutoStock implements ClientModInitializer {
     static void cancelRegistration() {mode=null;first=null;stationPick=null;say("已取消登记");}
     static boolean registering() {return mode!=null || stationPick!=null;}
     static boolean boundTo(ClientLevel level) {return level==world && configError.isEmpty();}
-    static void openStation(Dashboard dashboard) {
+    static void openStation(Page dashboard) {
         mode=null;first=null;stationPick=null;
         dashboard.show(new StationPage(dashboard));
     }
@@ -217,12 +217,12 @@ public final class AutoStock implements ClientModInitializer {
         if (active()) task.stopWorld();
         task=null;mode=null;first=null;stationPick=null;world=mc.level;Stockroom.clear();
         heldLeft=false;heldRight=false;book=null;Slots.synced=null;lastTicket=null;result="";lastSource="";
+        Catalog.items.clear();
         if (world!=null && mc.player!=null) {
             try {
                 if (db==null) db=Data.open();
                 db.bind(mc);
                 configError="";
-                Catalog.items.clear();
             } catch (Exception e) { configError=e.getMessage(); LOG.error("载入仓库失败",e); }
         }
     }

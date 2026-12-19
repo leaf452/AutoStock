@@ -18,7 +18,7 @@ final class ChoicePage extends Page {
     EditBox search;
     static final int ROW=23,TOP=94;
     ChoicePage(Screen parent) {
-        super(parent,"合成优先  /  多解配方");
+        super(parent,"合成优先级  /  多解配方");
         all=Choices.list(AutoStock.recipes().recipes);
         ordered=all.values().stream().sorted(Choices.ORDER).toList();
     }

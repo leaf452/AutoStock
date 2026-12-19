@@ -60,6 +60,22 @@ final class StationPage extends Page {
         level=Minecraft.getInstance().level;
     }
 
+    @Override public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent e,boolean twice) {
+        int row=(int)e.y()-y-50;
+        int i=page*rows+row/21;
+        if (e.button()==com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT && current() &&
+                row>=0 && row<rows*21 && row%21<20 && i<total && e.x()>=x+8 && e.x()<x+w-109) {
+            Point point=Point.values()[i];
+            Object value=point.get(wh.station);
+            if (value!=null) {
+                Stockroom.highlight(value instanceof Node n?n:new Node((P)value,null),point.label);
+                show(null);AutoStock.say("§e已高亮 30 秒 · "+point.label);
+                return true;
+            }
+        }
+        return super.mouseClicked(e,twice);
+    }
+
     @Override void build() {
         if (!current()) {
             label(10,34,w-20,"当前仓库已改变，请重新打开首页",GOLD);
@@ -80,6 +96,12 @@ final class StationPage extends Page {
             String location=value==null?"未登记":value instanceof Node n ?
                     n.p()+(n.other()==null?"":" / "+n.other()) : value.toString();
             label(10,y+5,w-123,point.label+" · "+location,value==null?SUB:WHITE);
+            if (value!=null) draws.add((g,mx,my)->{
+                if (over(mx,my,8,y,w-117,20)) {
+                    g.outline(x+8,this.y+y,w-117,20,TEAL);
+                    tip(g,mx,my,point.label+" · "+location,"高亮点位");
+                }
+            });
             btn(w-109,y,58,point==Point.STAND?"记录脚下":value==null?"选点":"重选",()->choose(point)).active=editing;
             btn(w-47,y,39,"删除",()->show(new Confirm(this,"删除"+point.label+"的登记？",()->{
                 change(point,null,null);

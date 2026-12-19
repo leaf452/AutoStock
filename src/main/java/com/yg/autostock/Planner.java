@@ -115,7 +115,7 @@ final class Planner {
     }
     private int pull(State s, String id, int need, Set<String> chain,Set<String> protectedItems) {
         if (protectedItems.contains(id)) {
-            fail(chain.size(),id+" · 合成优先中已禁用");
+                fail(chain.size(),id+" · 合成优先级中已禁用");
             return 0;
         }
         int result = Math.min(need, s.bag.getOrDefault(id,0));

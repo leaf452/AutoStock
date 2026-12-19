@@ -50,13 +50,19 @@ final class Warehouse {
         double dist(Vec3 v) { return Math.min(p.dist(v),other==null? Double.MAX_VALUE:other.dist(v)); }
     }
     record Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning, boolean cases) {
+        Shelf {
+            if (cases && mode==Mode.BULK && "没有纯满盒".equals(warning)) warning="";
+        }
+        boolean caseSource() {
+            return cases && mode==Mode.BULK && !item.isBlank() && !missing && warning.isBlank();
+        }
         Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning) {
             this(node,mode,item,quantity,missing,warning,false);
         }
         Shelf update(int n, boolean absent) { return new Shelf(node,mode,item,n,absent,"",cases); }
         Shelf warn(String s) { return new Shelf(node,mode,item,quantity,missing,s,cases); }
         String status() { return missing ? "缺失 · 请重扫" : !warning.isEmpty() ? warning :
-                mode==Mode.BULK && !cases ? "可供货" : "× "+quantity; }
+                mode==Mode.BULK ? "可供货" : "× "+quantity; }
     }
     record ScanTarget(Node node, Mode mode) {}
     static final class ScanMark {
@@ -161,7 +167,7 @@ final class Warehouse {
         retry.removeIf(t->excluded(t.node) || areas.stream().noneMatch(a->t.mode==a.mode && t.node.in(a)));
     }
     java.util.stream.Stream<Shelf> stocked() {
-        return shelves.values().stream().filter(s->!s.item.isBlank() && s.quantity>0 && !s.missing &&
+        return shelves.values().stream().filter(s->!s.item.isBlank() && (s.quantity>0 || s.caseSource()) && !s.missing &&
                 !station.contains(s.node));
     }
     Shelf byItem(String item) {
@@ -169,7 +175,7 @@ final class Warehouse {
         return null;
     }
     List<Shelf> cases(String item) {
-        return stocked().filter(s->s.cases && s.item.equals(item) && s.warning.isBlank() && !excluded(s.node)).toList();
+        return shelves.values().stream().filter(s->s.caseSource() && s.item.equals(item) && !excluded(s.node)).toList();
     }
     void set(Shelf s) { shelves.put(s.node.p,s); }
     void warn(Node n, String why) {
@@ -192,7 +198,7 @@ final class Warehouse {
         }
         if (counts.isEmpty()) {
             if (old!=null && !old.item.isBlank() && kind==Mode.BULK)
-                set(new Shelf(n,kind,old.item,0,false,cases?"没有纯满盒":"空盒 · 待复扫",cases));
+                set(new Shelf(n,kind,old.item,0,false,cases?old.warning:"空盒 · 待复扫",cases));
             else shelves.remove(n.p);
             return "空箱";
         }

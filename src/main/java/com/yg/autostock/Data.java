@@ -15,13 +15,14 @@ final class Data {
             .disableHtmlEscaping().setPrettyPrinting().create();
     static final class Config {
         Stockroom.Sort stockSort=Stockroom.Sort.COUNT;
+        boolean fastCraft=true;
         Set<String> ignore=Rules.defaultIgnore();
         Set<String> noCraft=new LinkedHashSet<>();
         List<Rules.Tier> tiers=Rules.defaults();
         Map<String,Rules.Preference> choices=new LinkedHashMap<>();
         Map<String,Integer> custom=new LinkedHashMap<>();
         Map<String,Integer> renamed=new LinkedHashMap<>();
-        int refillMillis=3000;
+        int refillMillis=4000;
     }
     static final class World {
         Warehouse depot=new Warehouse();

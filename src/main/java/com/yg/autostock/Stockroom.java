@@ -17,7 +17,7 @@ final class Stockroom extends Page {
         final String title;
         Sort(String title) {this.title=title;}
     }
-    private static Node mark;
+    static Node mark;
     static Area region;
     private static long until;
     private static String name;
@@ -65,17 +65,16 @@ final class Stockroom extends Page {
         int tab=(w-22)/2;
         for (var mode:List.of(Mode.NORMAL,Mode.BULK)) {
             int start=mode==Mode.NORMAL?9:13+tab;
-            long count=wh.stocked().filter(s->s.mode()==mode).count();
-            btn(start,32,tab,(mode==Mode.NORMAL?"普通物品":"大宗物品")+"  "+count,()->{
+            String title=mode==Mode.BULK?"大宗物品":"普通物品  "+wh.stocked().filter(s->s.mode()==mode).count();
+            btn(start,32,tab,title,()->{
                 section=mode;scroll.offset=0;refresh();
             }).active=mode!=section;
             if (mode==section) tile(start,51,tab,2,TEAL);
         }
-        search=input(9,57,w-154,query,"中文、拼音、首字母、ID 或坐标",96,s->{query=s;scroll.offset=0;filter();});
-        btn(w-141,57,56,warningsOnly?"§6仅异常":"全部状态",()->{
+        search=input(9,57,w-94,query,"中文、拼音、首字母、ID 或坐标",96,s->{query=s;scroll.offset=0;filter();});
+        btn(w-81,57,72,warningsOnly?"§6仅异常":"全部状态",()->{
             warningsOnly=!warningsOnly;scroll.offset=0;refresh();
         });
-        btn(w-81,57,72,"登记管理",()->show(new Records(this,false)));
         btn(w-85,b,76,"扫描结果",()->show(new Readout(this,"扫描结果",String.join("\n",wh.lastScan)))).active=!wh.lastScan.isEmpty();
         btn(w-166,b,76,"扫描列表",()->show(new Records(this,true))).active=!AutoStock.active();
         for (var sort:Sort.values()) {
@@ -96,7 +95,7 @@ final class Stockroom extends Page {
         String key=query.strip().toLowerCase(Locale.ROOT);
         entries=sorted(wh,db.cfg.stockSort,section,warningsOnly,key);
         scroll.layout(x+w-15,y+TOP,visible*SIDE,Math.ceilDiv(entries.size(),cols),visible);
-        hint=(section==Mode.NORMAL?"普通物品":"大宗物品")+"  ·  "+entries.size()+" 个货位  ·  异常 "+
+        hint=section==Mode.BULK?"§b蓝标 散料潜影盒   §6金标 满盒箱":"普通物品  ·  "+entries.size()+" 个货位  ·  异常 "+
                 entries.stream().filter(Stockroom::warning).count();
     }
     static List<Shelf> sorted(Warehouse wh,Sort sort,Mode section,boolean warningsOnly,String key) {
@@ -126,6 +125,15 @@ final class Stockroom extends Page {
     @Override public boolean mouseClicked(MouseButtonEvent e,boolean twice) {
         if (scroll.click(e)) return true;
         int i=at(e.x(),e.y());
+        if(i>=0 && e.button()==InputConstants.MOUSE_BUTTON_RIGHT && !AutoStock.active()) {
+            Shelf shelf=entries.get(i);
+            show(new Confirm(this,"移除货位记录？ "+Catalog.label(shelf.item())+" · "+shelf.node().p(),()->{
+                if (AutoStock.active()) throw new IllegalStateException("任务中不能移除货位");
+                wh.shelves.remove(shelf.node().p(),shelf);
+                db.save();show(this);
+            }));
+            return true;
+        }
         if(i>=0 && e.button()==InputConstants.MOUSE_BUTTON_LEFT) {
             Shelf shelf=entries.get(i);
             String label=Catalog.label(shelf.item());
@@ -152,7 +160,7 @@ final class Stockroom extends Page {
             g.item(Catalog.items.containsKey(id)?Catalog.items.get(id).icon():Catalog.stack(id),a+3,t+2);
             boolean bulk=shelf.mode()==Mode.BULK;
             if (bulk) g.fill(a+2,t+2,a+7,t+4,shelf.cases()?0xfff8cf84:0xff72ffe0);
-            if (!bulk || shelf.cases()) {
+            if (!bulk) {
                 String num=quantity(shelf.quantity());
                 g.text(font,num,a+22-font.width(num),t+13,WHITE);
             }
@@ -162,10 +170,10 @@ final class Stockroom extends Page {
             }
             if (j==hovered) {
                 String label=Catalog.label(id);
-                String state=bulk && !shelf.cases() ? "散料潜影盒 · "+shelf.status() :
-                        (shelf.cases()?"满盒箱 · ":"普通 · ")+shelf.quantity()+" 件"+
-                                (warning(shelf)?" · "+shelf.status():"");
-                tip(g,mx,my,label,"§7"+id,"§b"+state,"§e"+shelf.node().p()+"  ·  高亮容器");
+                String state=bulk?(shelf.cases()?"满盒箱":"散料潜影盒"):"普通 · "+shelf.quantity()+" 件";
+                if (warning(shelf)) state+=" · "+shelf.status();
+                tip(g,mx,my,label,"§7"+id,"§b"+state,"§e"+shelf.node().p(),
+                        AutoStock.active()?"左键高亮容器":"左键高亮容器 · 右键移除记录");
             }
         }
         if (entries.isEmpty()) g.centeredText(font,"暂无匹配的货位",x+w/2,y+TOP+20,SUB);

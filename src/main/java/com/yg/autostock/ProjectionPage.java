@@ -12,19 +12,17 @@ final class ProjectionPage extends Page {
     Path dir;
     String field;
     Blueprint selected;
-    final boolean containers;
+    boolean containers;
     ContainerList inventory;
     enum View { BROWSE, FILE, PROGRESS, SAVE }
     View view=View.BROWSE;
     final Scroller scroll=new Scroller();
     private final Map<Path,Integer> offsets=new HashMap<>();
     private List<Path> contents=List.of();
-    private static final int TOP=58, ROW=19;
+    private static final int TOP=83, ROW=19;
 
-    ProjectionPage(Screen parent) {this(parent,false);}
-    ProjectionPage(Screen parent,boolean containers) {
-        super(parent,containers?"投影容器备货":"投影备货");
-        this.containers=containers;
+    ProjectionPage(Screen parent) {
+        super(parent,"投影备货");
         dir=net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath().toAbsolutePath().normalize().resolve("schematics");
         field=dir.toString();
     }
@@ -87,9 +85,21 @@ final class ProjectionPage extends Page {
         }
     }
     private void browse() {
-        input(9,34,w-104,field,"目录或 .litematic 路径",1024,s->field=s);
-        btn(w-91,34,39,"打开",()->choose(Path.of(field.strip().replace("\"",""))));
-        btn(w-49,34,40,"上级",()->choose(dir.getParent())).active=dir.getParent()!=null;
+        int half=(w-22)/2;
+        for (int i=0;i<2;i++) {
+            boolean boxes=i==1;
+            int left=9+i*(half+4);
+            var tab=btn(left,33,half,(containers==boxes?"§b":"")+(boxes?"投影容器备货":"普通投影备货"),()->{
+                if (containers==boxes) return;
+                containers=boxes;selected=null;inventory=null;refresh();
+            });
+            tab.setTooltip(net.minecraft.client.gui.components.Tooltip.create(net.minecraft.network.chat.Component.literal(
+                    boxes?"按投影中保存的容器物品实际数量备货，不追加阈值。":"按建筑材料备货，可选择全部或剩余材料，按设置追加阈值。")));
+            if (containers==boxes) tile(left,52,half,2,TEAL);
+        }
+        input(9,59,w-104,field,"目录或 .litematic 路径",1024,s->field=s);
+        btn(w-91,59,39,"打开",()->choose(Path.of(field.strip().replace("\"",""))));
+        btn(w-49,59,40,"上级",()->choose(dir.getParent())).active=dir.getParent()!=null;
         contents=List.of();
         if (Files.isDirectory(dir)) try (var files=Files.list(dir)) {
             contents=files.filter(p->Files.isDirectory(p) || p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".litematic"))
@@ -97,7 +107,7 @@ final class ProjectionPage extends Page {
         } catch(IOException e) {warning="无法读取目录，请输入其他路径";}
         int count=Math.max(1,(h-19-TOP)/ROW);
         scroll.layout(x+w-15,y+TOP,count*ROW,contents.size(),count);
-        if (contents.isEmpty()) label(10,72,w-20,"这里没有 .litematic，请输入路径或拖入文件。",GOLD);
+        if (contents.isEmpty()) label(10,TOP+14,w-20,"这里没有 .litematic，请输入路径或拖入文件。",GOLD);
         hint=contents.size()+" 项  ·  "+dir;
     }
     private int at(double mx,double my) {

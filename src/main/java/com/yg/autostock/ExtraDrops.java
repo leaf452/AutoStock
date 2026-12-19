@@ -24,6 +24,7 @@ final class ExtraDrops {
         this.f=f;Arrays.fill(marked,ItemStack.EMPTY);
     }
     boolean running() {return running;}
+    boolean pendingAtTable() {return !atTable.isEmpty() || !receipts.isEmpty();}
     CraftBalance includingPickups(CraftBalance expected) {return expected.plus(receipts);}
     void balanced() {
         receipts.forEach((key,n)->atTable.merge(key,n,Integer::sum));

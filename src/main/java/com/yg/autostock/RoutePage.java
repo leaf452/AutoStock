@@ -20,7 +20,7 @@ final class RoutePage extends Page {
     private boolean dragging;
 
     RoutePage(ChoicePage parent,Entry entry) {
-        super(parent,"合成优先  /  "+entry.title());
+        super(parent,"合成优先级  /  "+entry.title());
         this.entry=entry;owner=null;
     }
     private RoutePage(RoutePage parent,Entry product,MaterialGroup group) {

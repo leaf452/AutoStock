@@ -78,6 +78,9 @@ final class Fulfill extends Task {
                 stage==Stage.LOAD || stage==Stage.CRAFT && !workshop.confirming());
     }
     @Override void beforeMeal() {cargo.check();}
+    @Override boolean canRepairNow() {
+        return !rescanRequested && (stage==Stage.FREIGHT || canEatNow() && (stage!=Stage.CRAFT || !workshop.busy()));
+    }
     private boolean retrieving() {return fetch.box!=null && fetch.box.phase==BoxRun.Phase.PICKUP;}
     @Override void pause(String why) {
         if (fetch.box!=null) fetch.box.stop();
@@ -122,6 +125,7 @@ final class Fulfill extends Task {
         var active=mc.player.containerMenu;
         if (!active.getCarried().isEmpty()) throw new IllegalStateException("请先清空光标，避免物品掉落");
         if (active!=mc.player.inventoryMenu && !ownsScreen()) throw new IllegalStateException("请先关闭其他容器");
+        if (boots.active()) {resume();return;}
         if (line.active() || freight.busy()) {
             // An outstanding input or pulse is bound to a physical box. Keep its exact receipt.
             cargo.check();
@@ -244,11 +248,7 @@ final class Fulfill extends Task {
             map.put(s.item(),new Source(s.quantity(),s.mode()==Mode.BULK,blocked.getOrDefault(s.item(),reason)));
         }
         if (cases) for (var s:wh.shelves.values()) {
-            if (!s.cases() || s.quantity()<=0 || s.missing() || !s.warning().isBlank() || wh.excluded(s.node())) continue;
-            var current=map.get(s.item());
-            if (current==null || !current.blocked().isEmpty()) map.put(s.item(),new Source(s.quantity(),false,""));
-            else if (!current.bulk()) map.put(s.item(),new Source(
-                    (int)Math.min(Integer.MAX_VALUE,(long)current.count()+s.quantity()),false,""));
+            if (s.caseSource() && !wh.excluded(s.node())) map.put(s.item(),new Source(s.quantity(),true,""));
         }
         spare.forEach((id,n)->{
             var shelf=map.get(id);

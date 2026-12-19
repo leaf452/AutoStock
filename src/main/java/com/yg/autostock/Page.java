@@ -23,7 +23,7 @@ abstract class Page extends Screen {
     interface Act {void run() throws Exception;}
 
     Page(Screen parent,String title) {
-        super(Component.literal(title)); this.parent=parent;db=AutoStock.db;wh=db.world.depot;
+        super(Component.literal(title)); this.parent=parent;db=AutoStock.db;wh=db.world==null?null:db.world.depot;
     }
     @Override public boolean isPauseScreen() {return false;}
     @Override public void onClose() {show(parent);}
@@ -38,6 +38,7 @@ abstract class Page extends Screen {
     abstract void build();
     void paint(GuiGraphicsExtractor g,int mx,int my) {}
     int maxHeight() {return 324;}
+    int titleWidth() {return w-65;}
     @Override final protected void init() {
         w=Math.min(504,width-10);h=Math.min(maxHeight(),height-10);
         x=(width-w)/2;y=(height-h)/2;b=h-39;
@@ -101,8 +102,11 @@ abstract class Page extends Screen {
         throw new IllegalArgumentException(zero?"请填写非负整数":"请填写正整数");
     }
     static int adjust(int value,int size,int groups,boolean justAdded) {
-        long base=justAdded && value==1 && groups>0?0:value;
-        long result=base+(long)groups*size;
+        long step=(long)groups*size;
+        // One is the minimum, even after reopening or reducing an order. A non-stackable
+        // still needs a second +stack click to get from one to two.
+        boolean replace=value==1 && (step>1 || step==1 && justAdded);
+        long result=(replace?0:value)+step;
         if (result>Integer.MAX_VALUE) throw new IllegalArgumentException("数量过大，请拆单");
         return (int)Math.max(1,result);
     }
@@ -145,7 +149,7 @@ abstract class Page extends Screen {
         g.fill(x,y,x+w,y+h,0xfc101d27);g.outline(x,y,w,h,0xff41606a);
         g.fill(x+1,y+1,x+w-1,y+27,0xff1c3541);
         g.fill(x+1,y+1,x+4,y+27,TEAL);
-        g.text(font,fit(title.getString(),w-65),x+10,y+9,WHITE);
+        g.text(font,fit(title.getString(),titleWidth()),x+10,y+9,WHITE);
         for (var draw:draws) draw.draw(g,mx,my);
         paint(g,mx,my);
         var msg=warning.isEmpty()?hint:warning;
