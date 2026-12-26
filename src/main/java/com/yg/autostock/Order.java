@@ -3,10 +3,14 @@ package com.yg.autostock;
 import java.util.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import static com.yg.autostock.Warehouse.*;
 import static com.yg.autostock.Rules.*;
 
 final class Order {
+    private static final Pattern RESOURCE_ID=Pattern.compile(
+            "(?<![#A-Za-z0-9_./:-])[a-z0-9_.-]+:[a-z0-9_./-]+(?![A-Za-z0-9_./:-])");
     record Stored(P p,int slot,Map<String,Integer> manifest) {}
     record Progress(int stored,int transit,int missing,int baseShort,int extraShort) {}
     final String stamp=LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
@@ -16,6 +20,14 @@ final class Order {
     final Map<String,String> issues=new LinkedHashMap<>();
     final List<Stored> boxes=new ArrayList<>();
     final List<String> notes=new ArrayList<>();
+    final List<String> skipped=new ArrayList<>();
+    // Skips suppress replacement shipments in this run only. They are still
+    // missing in progress(), and never qualify a saved order for deletion.
+    private final Map<String,Integer> unverified=new LinkedHashMap<>();
+    void skipGoods(String step,Map<String,Integer> goods) {
+        skipped.add(step+" · 未计入库 · "+describe(goods));
+        goods.forEach((id,n)->{if (ticket.lines().containsKey(id)) add(unverified,id,n);});
+    }
     Map<String,Integer> boxed=Map.of();
     // Sealed cases in transit, including verified output still in the station chest.
     final Map<String,Integer> transit=new LinkedHashMap<>();
@@ -52,7 +64,9 @@ final class Order {
         int base=Math.max(0,Math.min(l.target(),l.original())-in-pending);
         return new Progress(in,pending,missing,base,missing-base);
     }
-    int need(String id, Map<String,Integer> ready) {return progress(id,ready).missing;}
+    int need(String id, Map<String,Integer> ready) {
+        return Math.max(0,progress(id,ready).missing-unverified.getOrDefault(id,0));
+    }
     long toStore() {
         long total=0;
         for (var e:ticket.lines().entrySet()) total+=Math.max(0,e.getValue().target()-stored.getOrDefault(e.getKey(),0));
@@ -68,11 +82,14 @@ final class Order {
         items.forEach((id,n)->parts.add(Catalog.label(id)+" × "+n));
         return parts.length()==0?"无":parts.toString();
     }
+    static String reason(String message) {
+        return RESOURCE_ID.matcher(message).replaceAll(match->Matcher.quoteReplacement(Catalog.label(match.group())));
+    }
     String report(String state,Map<String,Integer> loose,String place) {
         List<String> lines=new ArrayList<>();
         lines.add("AutoStock · "+source+" · "+stamp);
-        lines.add(state+"  |  "+place);
-        lines.add("已入库 "+boxes.size()+" 盒，目标合计 "+ticket.count()+" 件");
+        lines.add(reason(state)+"  |  "+place);
+        lines.add("已入库 "+boxes.size()+" 盒，目标合计 "+ticket.count()+" 件，尚未入库 "+toStore()+" 件");
         lines.add("物品    原始 + 追加 = 目标    入库 / 待入库 / 缺口");
         for (var e : ticket.lines().entrySet()) {
             var l=e.getValue(); String id=e.getKey();
@@ -82,9 +99,13 @@ final class Order {
             if (p.transit>0) lines.add("  已备未入库 "+p.transit);
             if (p.missing>0) lines.add("  "+(p.baseShort>0?"原始需求缺 "+p.baseShort+
                     (p.extraShort>0?"，追加缺 "+p.extraShort:""):"仅缺额外备料 "+p.extraShort)+" · "+
-                    issues.getOrDefault(id,"待处理"));
+                    reason(issues.getOrDefault(id,unverified.containsKey(id)?"已跳过未核实的货物":"待处理")));
         }
         lines.add("已忽略 · "+describe(ticket.ignored()));
+        if (!skipped.isEmpty()) {
+            lines.add("已跳过的操作或需求");
+            for (String entry:skipped) lines.add("  "+reason(entry));
+        }
         Map<String,Integer> extra=new LinkedHashMap<>(),left=new LinkedHashMap<>();
         var total=sum(sum(stored,boxed),sum(staged,sum(transit,loose)));
         total.forEach((id,n)-> {
@@ -104,7 +125,7 @@ final class Order {
             lines.add("第 "+(i+1)+" 盒  ·  "+b.p+"  第 "+(b.slot+1)+" 格");
             lines.add("  "+describe(b.manifest));
         }
-        lines.addAll(notes);
+        for (String note:notes) lines.add(reason(note));
         return String.join("\n",lines);
     }
 }

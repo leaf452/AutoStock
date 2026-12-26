@@ -56,6 +56,48 @@ final class Cargo {
         for (int i=0;i<36;i++) if (!ItemStack.matches(inv.getItem(i),expected[i]))
             throw new IllegalStateException("背包第 "+(i+1)+" 格与记录不符，请核对后继续");
     }
+    // Refill mods may merge or move food while the player eats. Preserve the
+    // exact component-aware order quantities and protect any refilled surplus.
+    static ItemStack[] mealFloor(ItemStack[] floor,ItemStack[] expected,List<ItemStack> live,
+                                 ItemStack food,ItemStack remainder,int eaten) {
+        var ordered=new ItemStack[expected.length];
+        Arrays.fill(ordered,ItemStack.EMPTY);
+        var change=new HashMap<net.minecraft.world.item.ItemStackTemplate,Integer>();
+        for (int i=0;i<ordered.length;i++) {
+            var old=expected[i];var now=live.get(i);
+            int cargo=delta(floor[i],old);
+            if (cargo<0) return null;
+            if (cargo>0) ordered[i]=old.copyWithCount(cargo);
+            if (ItemStack.matches(old,now)) continue;
+            if (!old.isEmpty()) {
+                if (Meal.nutrition(old)<=0) return null;
+                change.merge(CraftBalance.key(old),-old.getCount(),Integer::sum);
+            }
+            if (!now.isEmpty()) {
+                if (Meal.nutrition(now)<=0 && !Slots.same(now,remainder)) return null;
+                change.merge(CraftBalance.key(now),now.getCount(),Integer::sum);
+            }
+        }
+        for (var e:change.entrySet()) {
+            int n=e.getValue();
+            if (n<0 && (!e.getKey().equals(CraftBalance.key(food)) || -n>eaten)) return null;
+            if (n>0 && !remainder.isEmpty() && e.getKey().equals(CraftBalance.key(remainder)) &&
+                    n>eaten*remainder.getCount()) return null;
+        }
+        var keep=CraftBalance.protect(ordered,live);
+        if (keep==null) return null;
+        for (int i=0;i<keep.length;i++) {
+            var stack=live.get(i);
+            keep[i]=stack.copyWithCount(stack.getCount()-keep[i].getCount());
+        }
+        return keep;
+    }
+    void afterMeal(ItemStack food,ItemStack remainder,int eaten) {
+        var live=inventory();
+        var floor=mealFloor(original,expected,live,food,remainder,eaten);
+        if (floor==null) throw new IllegalStateException("进食后订单数量或其他物品有变化，请核对背包");
+        for (int i=0;i<36;i++) {original[i]=floor[i];expected[i]=live.get(i).copy();}
+    }
     void protectPickup(int i,int amount) {
         var stack=inv.getItem(i);
         if (i==boxSlot || amount<=0 || delta(expected[i],stack)!=amount || delta(original[i],stack)<amount)
@@ -95,7 +137,7 @@ final class Cargo {
         var owned=new HashMap<net.minecraft.world.item.ItemStackTemplate,Integer>();
         for (int i=0;i<36;i++) {
             var stack=expected[i];
-            if (i==boxSlot || stack.isEmpty()) continue;
+            if (i==boxSlot || stack.isEmpty() || Catalog.box(stack)) continue;
             int n=delta(original[i],stack);
             if (n>0) owned.merge(CraftBalance.key(stack),n,Integer::sum);
         }
@@ -112,8 +154,13 @@ final class Cargo {
         int empty=-1;
         for (int i=0;i<36;i++) {
             ItemStack stack=live.get(i);
-            if (i==tracked) {floor[i]=ItemStack.EMPTY;continue;}
+            if (i==tracked || sealed.get(i) && ItemStack.matches(stack,expected[i])) {
+                floor[i]=ItemStack.EMPTY;continue;
+            }
             if (stack.isEmpty()) {if (i<9) empty=i;continue;}
+            // A skipped or unidentified box belongs to the player. Its contents
+            // must never appear as loose cargo during a later recovery.
+            if (Catalog.box(stack)) {floor[i]=stack.copy();continue;}
             int free=stack.getCount()-floor[i].getCount();
             if (free<=0) continue;
             var key=CraftBalance.key(stack);

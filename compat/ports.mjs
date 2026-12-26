@@ -11,6 +11,7 @@ export function adapt(s,v,file,hooks){
   s=s.replaceAll('.gui.setScreen(','.setScreen(').replaceAll('.gui.screen()','.screen').replaceAll('.gui.overlay()','.getOverlay()');
   s=s.replace('WorldPresets::createTestWorldDimensions','WorldPresets::createFlatWorldDimensions')
     .replaceAll('Blocks.CARPET.red()','Blocks.RED_CARPET')
+    .replaceAll('Items.DYED_SHULKER_BOX.blue()','Items.BLUE_SHULKER_BOX')
     .replaceAll('mc.gameRenderer.mainRenderTarget()','mc.getMainRenderTarget()');
   if(v==='26.1')return s;
   if(v!=='1.21.11')throw Error(v);

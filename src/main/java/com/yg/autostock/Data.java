@@ -23,8 +23,36 @@ final class Data {
         Map<String,Integer> custom=new LinkedHashMap<>();
         Map<String,Integer> renamed=new LinkedHashMap<>();
         int refillMillis=4000;
+        boolean smartRoute=true,autoPack=true,usePickaxe=true,soulRoad=true;
+        boolean storeDrops=true,autoEat=true,autoRepair=true,useStation=true;
+        boolean eatFromBag=true,iceForWater=false;
+        boolean servuxQuery=false,mixedStorage=false,autoUpdateCheck=false;
+        int pickaxeReserve=10,stationBoxes=4;
+        int highlightSeconds=30;
+        int stationWaitTicks=240,machineWaitTicks=120,pickupTicks=300;
+        int eatAt=6,repairAt=20,repairTo=80,repairBatch=10;
+
+        private static void check(int n,int min,int max,String name) {
+            if (n<min || n>max) throw new IllegalArgumentException(name+"应在 "+min+" 到 "+max+" 之间");
+        }
+        void validateOptions() {
+            check(pickaxeReserve,1,1000,"镐保留耐久");
+            check(highlightSeconds,1,600,"点击高亮时长");
+            check(stationBoxes,0,1000,"合成站门槛");
+            if (refillMillis<100 || refillMillis>600000)
+                throw new IllegalArgumentException("大宗补盒等待应在 0.1 到 600 秒之间");
+            if (stationWaitTicks<20 || stationWaitTicks>12000 || machineWaitTicks<20 ||
+                    machineWaitTicks>12000 || pickupTicks<20 || pickupTicks>12000)
+                throw new IllegalArgumentException("机器和捡盒等待应在 1 到 600 秒之间");
+            check(eatAt,1,19,"进食饱食度");
+            check(repairAt,1,98,"修鞋起始百分比");
+            check(repairTo,2,100,"修鞋目标百分比");
+            if (repairTo<=repairAt) throw new IllegalArgumentException("修鞋目标耐久必须高于开始修理的耐久");
+            check(repairBatch,1,64,"每批附魔之瓶数");
+        }
     }
     static final class World {
+        int storageVersion;
         Warehouse depot=new Warehouse();
         List<Blueprint.Snapshot> progress=new ArrayList<>();
     }
@@ -51,7 +79,14 @@ final class Data {
         dimension=mc.level.dimension().identifier().toString();
         scope=hash((realm+"\n"+dimension).getBytes(StandardCharsets.UTF_8)).substring(0,24);
         folder=base.resolve(scope);
-        world=load(folder.resolve("warehouse.json"),World.class,new World());
+        Path file=folder.resolve("warehouse.json");
+        world=load(file,World.class,new World());
+        if (world.storageVersion<2 && Files.isRegularFile(file)) {
+            Path backup=folder.resolve("warehouse.before-1.4.2.json");
+            if (!Files.exists(backup)) try {Files.copy(file,backup);}
+            catch (IOException ex) {throw new UncheckedIOException("旧仓库无法备份，停止升级",ex);}
+        }
+        world.storageVersion=2;
         world.depot.migrateScans();
         world.depot.prune();
     }

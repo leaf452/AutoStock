@@ -115,10 +115,11 @@ final class Walk {
         agent.getCustomGoalProcess().setGoalAndPath(goal);
     }
     private boolean go(P target, Goal request) {
-        if (goal!=null && !target.equals(dest)) stop();
+        boolean preferSoul=AutoStock.db==null || AutoStock.db.cfg.soulRoad;
+        if (goal!=null && (!target.equals(dest) || onRoad() && !preferSoul)) stop();
         if (goal==null) {
             if (request==null) return false;
-            var stops=SoulRoad.find(mc,target);
+            var stops=preferSoul?SoulRoad.find(mc,target):List.<BlockPos>of();
             prepare();terminal=request;dest=target;road.addAll(stops);
             leg();
             faceRoute((onRoad()?Vec3.atBottomCenterOf(road.getFirst()):target.center()).subtract(mc.player.position()));

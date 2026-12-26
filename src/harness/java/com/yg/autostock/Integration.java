@@ -39,12 +39,15 @@ public final class Integration implements ClientModInitializer {
     boolean forceSpare() {return suite.equals("gates-force");}
     boolean reuse() {return suite.equals("gates-reuse");}
     boolean fullStash() {return suite.equals("surplus-full");}
+    boolean efficiency() {return suite.equals("efficiency");}
+    boolean mixedStorage() {return suite.equals("mixed-storage");}
     final Map<String,Integer> extraItems=new LinkedHashMap<>();
     int maxParked;
     boolean forced;
     int recoveryTicks;
     boolean meal() {return suite.startsWith("meal");}
     boolean mealOrder() {return suite.equals("meal-order");}
+    boolean stockCheck() {return suite.equals("meal-stock");}
     boolean forceGrid() {return suite.equals("gates-grid");}
     boolean interruptedGrid;
     final List<Item> elevated=List.of(Items.FURNACE,Items.CARROT,Items.REDSTONE,Items.GOLD_BLOCK,Items.GLASS);
@@ -77,7 +80,7 @@ public final class Integration implements ClientModInitializer {
     boolean standalone() {return suite.equals("naming-standalone");}
     boolean renameForce() {return suite.equals("naming-force");}
     boolean renameCraft() {return suite.equals("naming-craft");}
-    boolean extended() {return !suite.equals("basic") && !suite.equals("maintenance") && !supplyTest() && !drops() && !naming() && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash();}
+    boolean extended() {return !suite.equals("basic") && !suite.equals("maintenance") && !supplyTest() && !drops() && !naming() && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash() && !efficiency() && !mixedStorage();}
     static final P anvil=p(4,-2),xp=p(1,2),spare=p(3,2),extra=p(0,-2);
     static final String firstName="minecraft:cobblestone|第一批",secondName="minecraft:cobblestone|第二批";
     volatile boolean broken;
@@ -186,6 +189,618 @@ public final class Integration implements ClientModInitializer {
         if (mending) boots.enchant(ench.getOrThrow(Enchantments.MENDING),1);
         pl.setItemSlot(EquipmentSlot.FEET,boots);
         pl.inventoryMenu.broadcastChanges();
+    }
+    static final int efficiencyWornSlot=10,efficiencyToolSlot=12,efficiencyFrameCount=256;
+    static final P efficiencySticks=p(3,2),efficiencySticksOther=p(4,2),efficiencyLeather=p(5,2);
+    static final List<P> efficiencyRoute=List.of(p(12,2),p(8,2),p(2,2));
+    static final List<Item> efficiencyRouteGoods=List.of(Items.GHAST_TEAR,Items.BLAZE_ROD,Items.PHANTOM_MEMBRANE);
+    final List<Integer> efficiencyBatches=new ArrayList<>();
+    boolean efficiencyMined,efficiencyStaged,efficiencyTaking;
+
+    static ItemStack efficiencyPersonal(int slot,int wear) {
+        if (slot==9) return new ItemStack(Items.COBBLESTONE,12);
+        if (slot==efficiencyWornSlot || slot==efficiencyToolSlot) {
+            var pick=new ItemStack(Items.IRON_PICKAXE);
+            pick.setDamageValue(slot==efficiencyWornSlot?pick.getMaxDamage()-1:20+wear);
+            return pick;
+        }
+        if (slot<7 || slot>=11 && slot<=17) return new ItemStack(Items.DIRT,slot+2);
+        return ItemStack.EMPTY;
+    }
+    void efficiencyFixture(ServerLevel w) {
+        fill(w,source,Items.COBBLESTONE,0);
+        var loan=new ItemStack(Items.DYED_SHULKER_BOX.blue());
+        loan.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(List.of(new ItemStack(Items.COBBLESTONE,48))));
+        at(w,source).setItem(8,loan);
+        var chest=Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING,net.minecraft.core.Direction.NORTH);
+        for (var half:List.of(efficiencySticks,efficiencySticksOther)) {
+            var type=half.equals(efficiencySticks)?net.minecraft.world.level.block.state.properties.ChestType.LEFT:
+                    net.minecraft.world.level.block.state.properties.ChestType.RIGHT;
+            w.setBlockAndUpdate(half.pos(),chest.setValue(ChestBlock.TYPE,type));
+            fill(w,half,Items.STICK,efficiencyFrameCount*4);
+        }
+        set(w,efficiencyLeather,Blocks.BARREL);fill(w,efficiencyLeather,Items.LEATHER,efficiencyFrameCount);
+        for (int i=0;i<efficiencyRoute.size();i++) {
+            var place=efficiencyRoute.get(i);
+            set(w,place,Blocks.BARREL);fill(w,place,efficiencyRouteGoods.get(i),8);
+        }
+        var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+        for (int i=0;i<36;i++) inv.setItem(i,efficiencyPersonal(i,0));
+        inv.setSelectedSlot(0);
+    }
+    private static final P checkedLeft=p(3,-2),checkedRight=p(4,-2),checkedBarrel=p(5,-2);
+    private volatile boolean foodRefilled;
+    private int areaCount;
+    private void stockFixture(ServerLevel w) {
+        var chest=Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING,net.minecraft.core.Direction.NORTH);
+        w.setBlockAndUpdate(checkedLeft.pos(),chest.setValue(ChestBlock.TYPE,net.minecraft.world.level.block.state.properties.ChestType.LEFT));
+        w.setBlockAndUpdate(checkedRight.pos(),chest.setValue(ChestBlock.TYPE,net.minecraft.world.level.block.state.properties.ChestType.RIGHT));
+        fill(w,checkedLeft,Items.COBBLESTONE,6);
+        fill(w,checkedRight,Items.COBBLESTONE,4);
+        set(w,checkedBarrel,Blocks.BARREL);
+        var parcel=new ItemStack(Items.SHULKER_BOX);
+        parcel.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(List.of(
+                new ItemStack(Items.COBBLESTONE,12),new ItemStack(Items.ICE,3),new ItemStack(Items.WATER_BUCKET))));
+        at(w,checkedBarrel).setItem(0,parcel);
+        fill(w,source,Items.COBBLESTONE,120);
+        set(w,bulk,Blocks.BARREL);fill(w,bulk,Items.ICE,10);
+        var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+        inv.setItem(10,new ItemStack(Items.COOKED_BEEF,2));
+        inv.setItem(11,new ItemStack(Items.COOKED_BEEF,5));
+        inv.setSelectedSlot(0);
+    }
+    static net.minecraft.nbt.CompoundTag vector(int x,int y,int z) {
+        var point=new net.minecraft.nbt.CompoundTag();
+        point.putInt("x",x);point.putInt("y",y);point.putInt("z",z);return point;
+    }
+    static Blueprint stockFile() throws Exception {
+        var root=new net.minecraft.nbt.CompoundTag();
+        var regions=new net.minecraft.nbt.CompoundTag();root.put("Regions",regions);
+        int x=0;
+        for (var entry:Map.of("cobblestone",100,"water",6,"ice",2).entrySet()) {
+            int n=entry.getValue();
+            var region=new net.minecraft.nbt.CompoundTag();regions.put(entry.getKey(),region);
+            region.put("Size",vector(n,1,1));region.put("Position",vector(x,0,0));x+=n;
+            var palette=new net.minecraft.nbt.ListTag();var block=new net.minecraft.nbt.CompoundTag();
+            block.putString("Name","minecraft:"+entry.getKey());palette.add(block);
+            region.put("BlockStatePalette",palette);
+            region.putLongArray("BlockStates",new long[Math.ceilDiv(2*n,64)]);
+        }
+        var path=Path.of("selected-stock.litematic");
+        net.minecraft.nbt.NbtIo.writeCompressed(root,path);
+        return new FileProjection(path);
+    }
+    void startStockCheck() throws Exception {
+        efficiencySettings();
+        var db=AutoStock.db;
+        var wh=db.world.depot;
+        db.cfg.iceForWater=true;db.cfg.highlightSeconds=1;
+        Stockroom.highlight(new Node(craft,null),"test");
+        require(Stockroom.highlightDuration().equals("1 秒") && Stockroom.mark!=null,"highlight uses configured seconds");
+        wh.food.add(p(3,2));
+        efficiencyStock(new Node(source,null),Items.COBBLESTONE,120);
+        efficiencyStock(new Node(bulk,null),Items.ICE,10);
+        var page=new ProjectionPage(new Dashboard());
+        mc.gui.setScreen(page);page.selected=stockFile();page.go(ProjectionPage.View.FILE);
+        clickButton(page,"全部材料");
+        var projection=(Preview)mc.gui.screen();
+        require(projection.amounts.get("minecraft:ice").equals("8") && !projection.amounts.containsKey("minecraft:water_bucket"),
+                "plain projection merges water with existing ice");
+        projection.onClose();
+        Preview.open(page,Map.of("minecraft:water_bucket",2),Preview.CONTENTS+"sample");
+        require(((Preview)mc.gui.screen()).amounts.containsKey("minecraft:water_bucket"),"container order keeps water buckets");
+        mc.gui.screen().onClose();
+        areaCount=wh.areas.size();
+        clickButton(page,"选区查缺补货");
+        require(mc.gui.screen()==null && AutoStock.selectingStock(),"selecting a temporary region");
+        mc.options.keyShift.setDown(true);
+        mc.hitResult=new net.minecraft.world.phys.BlockHitResult(checkedBarrel.center(),net.minecraft.core.Direction.UP,checkedBarrel.pos(),false);
+        require(AutoStock.select(false),"choose first corner");
+        mc.hitResult=new net.minecraft.world.phys.BlockHitResult(checkedLeft.center(),net.minecraft.core.Direction.UP,checkedLeft.pos(),false);
+        require(AutoStock.select(true) && AutoStock.task instanceof ProjectionStock,"choose opposite corner");
+        mc.options.keyShift.setDown(false);
+        stage=78;tick=0;
+    }
+    void stockOrder() {
+        var current=AutoStock.task;
+        if (current.paused) throw new AssertionError(current.info()+" "+current.reason);
+        if (!last.equals(current.info())) {last=current.info();record(last);}
+        if (stage==78) {
+            if (!current.finished) return;
+            var preview=(Preview)mc.gui.screen();
+            require(preview.comparison!=null && preview.comparison.containers()==2 &&
+                    preview.amounts.equals(Map.of("minecraft:cobblestone","78","minecraft:ice","4")),
+                    "double chest counted once, packed contents included, exact deficit before confirmation "+preview.amounts);
+            require(!AutoStock.active() && AutoStock.db.world.depot.areas.size()==areaCount &&
+                    AutoStock.db.world.depot.shelves.size()==2,"no registration or order before confirming");
+            preview.onClose();
+            mc.gui.setScreen(new Dashboard());clickButton((Dashboard)mc.gui.screen(),"开始备货");
+            var reopened=(Preview)mc.gui.screen();
+            require(reopened.comparison!=null && reopened.amounts.equals(preview.amounts),"reopened comparison keeps counts");
+            clickButton(reopened,"开始备货");next();return;
+        }
+        if (stage==80) {
+            if (serverTask!=null || mc.player.getFoodData().getFoodLevel()!=6) return;
+            AutoStock.db.cfg.eatFromBag=false;
+            foodRefilled=false;
+            efficiencyStart(List.of(new Rules.Request("minecraft:ice",1)),"全部 · food-point");
+            next();return;
+        }
+        var order=(Fulfill)current;
+        if (stage==81) {
+            if (!order.finished && serverTask==null) runServer(w->{
+                var player=w.getServer().getPlayerList().getPlayers().getFirst();
+                var inv=player.getInventory();
+                if (!foodRefilled && inv.getItem(0).is(Items.COOKED_BEEF) && inv.getItem(0).getCount()==1 &&
+                        inv.getItem(10).is(Items.COOKED_BEEF)) {
+                    inv.setItem(0,new ItemStack(Items.COOKED_BEEF,6));inv.setItem(10,ItemStack.EMPTY);
+                    player.inventoryMenu.broadcastFullState();foodRefilled=true;
+                }
+                machine(w);
+            });
+            if (!order.finished || serverTask!=null) return;
+            require(foodRefilled && order.order.stored.equals(Map.of("minecraft:ice",1)),
+                    "food-point refill kept separate from delivery");
+            runServer(w->{
+                var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+                require(at(w,p(3,2)).countItem(Items.COOKED_BEEF)==18 && inv.countItem(Items.COOKED_BEEF)==5 &&
+                        inv.getSelectedSlot()==0 && inv.getItem(0).is(Items.DIRT),"disabled bag preference uses food point and restores hand");
+            });
+            stage=11;tick=0;return;
+        }
+        if (!order.finished && serverTask==null) runServer(w->{
+            var player=w.getServer().getPlayerList().getPlayers().getFirst();
+            var inv=player.getInventory();
+            if (!foodRefilled && inv.getItem(0).is(Items.COOKED_BEEF) && inv.getItem(0).getCount()==1) {
+                inv.setItem(0,new ItemStack(Items.COOKED_BEEF,6));inv.setItem(11,ItemStack.EMPTY);
+                player.inventoryMenu.broadcastFullState();foodRefilled=true;
+            }
+            machine(w);
+        });
+        if (!order.finished || serverTask!=null) return;
+        require(order.order.stored.equals(Map.of("minecraft:cobblestone",78,"minecraft:ice",4)) &&
+                order.order.obtained.equals(order.order.stored),"confirmed stock deficits delivered exactly");
+        require(foodRefilled && mc.player.getFoodData().getFoodLevel()>6 && Stockroom.mark==null,
+                "refilled steak consumed and highlight expired");
+        runServer(w->{
+            var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+            require(inv.getSelectedSlot()==0 && inv.getItem(0).is(Items.DIRT) && inv.getItem(0).getCount()==2 &&
+                    inv.countItem(Items.COOKED_BEEF)==5 && inv.getItem(9).getCount()==12 &&
+                    at(w,p(3,2)).countItem(Items.COOKED_BEEF)==20,"private inventory and food point accounted for");
+            require(at(w,checkedLeft).getItem(0).getCount()==6 && at(w,checkedRight).getItem(0).getCount()==4 &&
+                    Slots.counts(Slots.contents(at(w,checkedBarrel).getItem(0))).get("minecraft:cobblestone")==12,
+                    "selected containers unchanged");
+            var player=w.getServer().getPlayerList().getPlayers().getFirst();
+            player.getFoodData().setSaturation(0);player.getFoodData().setFoodLevel(6);
+        });
+        next();
+    }
+    void efficiencySettings() {
+        var db=AutoStock.db;
+        var wall=Blocks.SHULKER_BOX.defaultBlockState();
+        var bag=new ArrayList<ItemStack>(Collections.nCopies(36,ItemStack.EMPTY));
+        var gold=new ItemStack(Items.GOLDEN_PICKAXE);
+        var iron=new ItemStack(Items.IRON_PICKAXE);
+        gold.setDamageValue(gold.getMaxDamage()-10);
+        bag.set(6,gold);bag.set(17,iron);
+        var own=bag.toArray(ItemStack[]::new);
+        require(BoxRun.bestPick(bag,own,wall,10)==17,"pick at reserve is skipped");
+        require(BoxRun.bestPick(bag,own,wall,9)==6,"faster hotbar pick wins");
+        iron.enchant(mc.level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
+                .getOrThrow(Enchantments.EFFICIENCY),4);
+        require(BoxRun.bestPick(bag,own,wall,9)==17,"efficiency enchantment affects pick speed");
+        own[17]=ItemStack.EMPTY;
+        require(BoxRun.bestPick(bag,own,wall,10)==-1,"no pick from order stock or below reserve");
+        var parent=new SettingsPage(new Dashboard());
+        mc.gui.setScreen(parent);
+        for (var group:OptionsPage.Group.values()) {
+            clickButton(parent,group.title);
+            var page=(OptionsPage)mc.gui.screen();
+            clickButton(page,"恢复默认");
+            if (group==OptionsPage.Group.TRANSPORT) clickButton(page,"已关闭");
+            clickButton(page,"已开启");
+            if (group==OptionsPage.Group.MAINTENANCE) {
+                require(page.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(page.x+page.w-86,page.y+59,
+                        new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT,0)),false),
+                        "toggle backpack meals");
+                require(page.warning.isEmpty(),page.warning);
+            }
+            var fields=page.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                    .map(net.minecraft.client.gui.components.EditBox.class::cast).toList();
+            var input=switch(group) {
+                case TRANSPORT -> List.of("17","45");
+                case PACKING -> List.of("7","5.25","10.5","8","7.5");
+                case MAINTENANCE -> List.of("9","25","91","15");
+            };
+            require(fields.size()==input.size(),"all options visible "+group);
+            for (int i=0;i<fields.size();i++) fields.get(i).setValue(input.get(i));
+            clickButton(page,"保存");
+            var saved=new Data(db.base).cfg;
+            require(mc.gui.screen()==parent && switch(group) {
+                case TRANSPORT -> !saved.smartRoute && saved.pickaxeReserve==17 && saved.highlightSeconds==45 && saved.iceForWater;
+                case PACKING -> !saved.autoPack && saved.stationBoxes==7 && saved.refillMillis==5250 &&
+                        saved.stationWaitTicks==210 && saved.machineWaitTicks==160 && saved.pickupTicks==150;
+                case MAINTENANCE -> !saved.autoEat && !saved.eatFromBag && saved.eatAt==9 && saved.repairAt==25 &&
+                        saved.repairTo==91 && saved.repairBatch==15;
+            },"persisted settings and units "+group);
+            clickButton(parent,group.title);
+            page=(OptionsPage)mc.gui.screen();
+            if (group==OptionsPage.Group.TRANSPORT) {
+                var duration=page.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                        .map(net.minecraft.client.gui.components.EditBox.class::cast).toList().get(1);
+                for (String value:List.of("0","601","1.5")) {
+                    duration.setValue(value);
+                    require(page.warning.contains("点击高亮时长"),"reject invalid highlight seconds "+value);
+                }
+                for (String value:List.of("1","600")) {
+                    duration.setValue(value);
+                    require(page.warning.isEmpty(),"accept highlight seconds "+value);
+                }
+            }
+            var first=page.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                    .map(net.minecraft.client.gui.components.EditBox.class::cast).findFirst().orElseThrow();
+            first.setValue("-1");
+            require(!page.warning.isEmpty(),"reject invalid option "+group);
+            clickButton(page,"恢复默认");
+            clickButton(page,"保存");
+        }
+        var defaults=new Data(db.base).cfg;
+        require(defaults.smartRoute && defaults.autoPack && defaults.usePickaxe && defaults.pickaxeReserve==10 &&
+                defaults.autoEat && defaults.stationBoxes==4 && defaults.refillMillis==4000 &&
+                defaults.highlightSeconds==30 && defaults.eatFromBag && !defaults.iceForWater,
+                "restored and persisted defaults for all groups");
+        mc.gui.setScreen(null);
+    }
+
+    void efficiencyStart(List<Rules.Request> requests,String source) {
+        var ticket=Rules.prepare(requests,Catalog::size,Set.of(),List.of());
+        AutoStock.start(new Fulfill(mc,AutoStock.db,ticket,source,AutoStock.recipes()));
+    }
+    void efficiencyStock(Node loc,Item item,int count) {
+        AutoStock.db.world.depot.record(new ScanTarget(loc,Mode.NORMAL),Map.of(Catalog.id(item),count));
+    }
+    void startEfficiency() {
+        efficiencySettings();
+        efficiencyStock(new Node(source,null),Items.COBBLESTONE,48);
+        efficiencyStart(List.of(new Rules.Request("minecraft:cobblestone",24)),"全部 · efficiency-box");
+        stage=73;tick=0;
+    }
+    void efficiencyOrder() {
+        String frame=Catalog.id(Items.ITEM_FRAME);
+        if (stage==74) {
+            if (serverTask!=null) return;
+            if (!ItemStack.matches(mc.player.getInventory().getItem(efficiencyToolSlot),efficiencyPersonal(efficiencyToolSlot,1))) return;
+            Node sticks=Warehouse.node(mc.level,efficiencySticks);
+            require(sticks.has(efficiencySticksOther),"double chest exposes both halves of the stick stock");
+            efficiencyStock(sticks,Items.STICK,efficiencyFrameCount*8);
+            efficiencyStock(new Node(efficiencyLeather,null),Items.LEATHER,efficiencyFrameCount);
+            efficiencyStart(List.of(new Rules.Request(frame,efficiencyFrameCount)),Preview.CUSTOM);
+            require(((Fulfill)AutoStock.task).cargo.free()==20,"crafting starts with 20 empty inventory slots");
+            next();return;
+        }
+        if (stage==76) {
+            if (serverTask!=null || mc.player.getX()<15) return;
+            var requests=new ArrayList<Rules.Request>();
+            for (int i:new int[]{2,0,1}) {
+                var item=efficiencyRouteGoods.get(i);
+                efficiencyStock(new Node(efficiencyRoute.get(i),null),item,8);
+                requests.add(new Rules.Request(Catalog.id(item),1));
+            }
+            efficiencyStart(requests,"全部 · efficiency-route.litematic");
+            next();return;
+        }
+        var f=(Fulfill)AutoStock.task;
+        if (f.paused) throw new AssertionError(f.info()+" · "+f.reason);
+        if (!f.finished && serverTask==null) runServer(this::machine);
+        if (stage==73 && f.fetch.box!=null && f.fetch.box.phase==BoxRun.Phase.MINE) efficiencyMined=true;
+        if (stage==75) {
+            if (!efficiencyStaged && f.order.boxed.getOrDefault(frame,0)==128 && f.order.crafted.getOrDefault(frame,0)==128) {
+                require(pulses==1,"first crafting batch loaded without ejecting a shipment");
+                efficiencyStaged=true;
+            }
+            boolean taking=f.stage==Fulfill.Stage.TAKE;
+            if (taking && !efficiencyTaking) {
+                if (!efficiencyBatches.isEmpty()) require(efficiencyStaged && pulses==1,
+                        "second withdrawal starts while the first batch waits in the machine");
+                efficiencyBatches.add(f.amount);
+                require(f.take.equals(Map.of(Catalog.id(Items.STICK),f.amount*8,Catalog.id(Items.LEATHER),f.amount)),
+                        "one withdrawal trip plans both recipe ingredients for "+f.amount+" frames");
+            }
+            efficiencyTaking=taking;
+        }
+        if (!f.finished || serverTask!=null) return;
+        require(f.order.toStore()==0 && f.order.boxes.size()==1,"efficiency order delivered in one box");
+        if (stage==73) {
+            require(efficiencyMined,"borrowed material box reached mining");
+            runServer(w->{
+                var origin=at(w,source);
+                var loan=origin.getItem(8);
+                require(loan.is(Items.DYED_SHULKER_BOX.blue()) && Slots.counts(Slots.contents(loan)).equals(Map.of("minecraft:cobblestone",24)),
+                        "borrowed blue box returned to slot 8 with exactly 24 cobblestone");
+                efficiencyInventory(w);
+                efficiencyDelivery(w,0,Map.of("minecraft:cobblestone",24));
+            });
+            next();return;
+        }
+        if (stage==75) {
+            require(efficiencyStaged && efficiencyBatches.equals(List.of(128,128)),
+                    "two full crafting rounds with intermediate loading "+efficiencyBatches);
+            require(f.order.crafted.equals(Map.of(frame,efficiencyFrameCount)),"crafted exact frame quantity");
+            runServer(w->{
+                efficiencyInventory(w);
+                efficiencyDelivery(w,1,Map.of(frame,efficiencyFrameCount));
+                w.getServer().getPlayerList().getPlayers().getFirst().connection.teleport(15.5,Y,.5,0f,0f);
+            });
+            next();return;
+        }
+        var expected=efficiencyRouteGoods.stream().map(Catalog::id).toList();
+        require(new ArrayList<>(f.order.obtained.keySet()).equals(expected),
+                "projection pickups followed the route without backtracking "+f.order.obtained);
+        var delivery=new LinkedHashMap<String,Integer>();
+        expected.forEach(id->delivery.put(id,1));
+        runServer(w->{efficiencyInventory(w);efficiencyDelivery(w,2,delivery);});
+        stage=11;tick=0;
+    }
+    void efficiencyInventory(ServerLevel w) {
+        var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+        for (int slot=0;slot<36;slot++) if (!ItemStack.matches(inv.getItem(slot),efficiencyPersonal(slot,1)))
+            throw new AssertionError("server inventory slot "+slot+" was not restored: "+inv.getItem(slot));
+        require(inv.getSelectedSlot()==0,"server restored selected slot, personal stacks and both pickaxes with exactly one wear");
+    }
+    void efficiencyDelivery(ServerLevel w,int slot,Map<String,Integer> expected) {
+        var dst=at(w,storage);
+        require(dst.countItem(Items.SHULKER_BOX)==slot+1 && pulses==slot+1,"exactly one machine ejection per efficiency order");
+        require(Slots.counts(Slots.contents(dst.getItem(slot))).equals(expected),"server storage contains "+expected);
+    }
+    static final P mixedSecond=p(1,2),mixedFar=p(19,2);
+    static final Area mixedArea=new Area(Mode.NORMAL,source,mixedSecond);
+    static final String mixedTear="minecraft:ghast_tear",mixedRod="minecraft:blaze_rod",
+            mixedMembrane="minecraft:phantom_membrane",mixedRedstone="minecraft:redstone",mixedGlass="minecraft:glass";
+    boolean mixedMined;
+    final Set<P> mixedVisits=new LinkedHashSet<>();
+    void mixedFixture(ServerLevel w) {
+        var chest=Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING,net.minecraft.core.Direction.NORTH);
+        w.setBlockAndUpdate(checkedLeft.pos(),chest.setValue(ChestBlock.TYPE,net.minecraft.world.level.block.state.properties.ChestType.LEFT));
+        w.setBlockAndUpdate(checkedRight.pos(),chest.setValue(ChestBlock.TYPE,net.minecraft.world.level.block.state.properties.ChestType.RIGHT));
+        fill(w,source,Items.GHAST_TEAR,4);
+        at(w,source).setItem(1,new ItemStack(Items.BLAZE_ROD,6));
+        at(w,source).setItem(2,new ItemStack(Items.REDSTONE,8));
+        set(w,mixedSecond,Blocks.BARREL);
+        fill(w,mixedSecond,Items.GHAST_TEAR,5);
+        var loan=new ItemStack(Items.DYED_SHULKER_BOX.blue());
+        loan.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(List.of(
+                new ItemStack(Items.PHANTOM_MEMBRANE,9),new ItemStack(Items.FEATHER,7))));
+        at(w,mixedSecond).setItem(8,loan);
+        set(w,mixedFar,Blocks.BARREL);
+        fill(w,mixedFar,Items.BLAZE_ROD,8);
+    }
+    void mixedScan() {
+        AutoStock.start(new Scan(mc,AutoStock.db,List.of(mixedArea),false));
+    }
+    void verifyServuxFallback() {
+        require(!new ServuxQuery(mc.level).available(),"isolated world has no Servux server");
+        var loc=new Node(source,null);
+        var tag=new net.minecraft.nbt.CompoundTag();
+        tag.putString("id","minecraft:barrel");
+        tag.putInt("x",source.x());tag.putInt("y",source.y());tag.putInt("z",source.z());
+        tag.put("Items",new net.minecraft.nbt.ListTag());
+        class Feed implements ServuxQuery.Source {
+            ServuxQuery.Snapshot reply=new ServuxQuery.Snapshot(System.currentTimeMillis(),tag);
+            int requests;
+            public boolean available() {return true;}
+            public boolean request(BlockPos pos) {requests++;return true;}
+            public ServuxQuery.Snapshot snapshot(BlockPos pos) {return reply;}
+        }
+        var feed=new Feed();
+        var query=new ServuxQuery(mc.level,feed);
+        require(query.offer(loc) && query.offer(loc),"Servux queue accepts a loaded container and coalesces duplicates");
+        query.tick();
+        query.tick();
+        require(feed.requests==1 && query.poll()==null,"cached pre-request snapshot is ignored");
+        feed.reply=new ServuxQuery.Snapshot(System.currentTimeMillis()+1000,tag);
+        query.tick();
+        var scan=query.poll();
+        require(scan!=null && scan.node().equals(loc) && scan.stacks().size()==27 &&
+                scan.stacks().stream().allMatch(ItemStack::isEmpty),"fresh valid empty snapshot is distinct from a failed query");
+        require(query.offer(loc),"Servux accepts a second request after draining the result");
+        for (int i=0;i<61;i++) query.tick();
+        scan=query.poll();
+        require(feed.requests==2 && scan!=null && scan.node().equals(loc) && scan.stacks()==null,
+                "missing fresh reply times out and returns a menu fallback result");
+        var pair=Warehouse.node(mc.level,checkedLeft);
+        var replies=new HashMap<BlockPos,ServuxQuery.Snapshot>();
+        var asked=new LinkedHashSet<BlockPos>();
+        query=new ServuxQuery(mc.level,new ServuxQuery.Source() {
+            public boolean available(){return true;}
+            public boolean request(BlockPos p){return asked.add(p);}
+            public ServuxQuery.Snapshot snapshot(BlockPos p){return replies.get(p);}
+        });
+        require(pair.has(checkedRight) && query.offer(pair),"double chest accepted as a single node");
+        query.tick();
+        require(asked.equals(Set.of(checkedLeft.pos(),checkedRight.pos())),"only the two requested chest coordinates were queried");
+        for (var p:List.of(checkedLeft,checkedRight)) {
+            require(query.poll()==null,"incomplete chest not committed");
+            var half=tag.copy();half.putString("id","minecraft:chest");
+            half.putInt("x",p.x());half.putInt("y",p.y());half.putInt("z",p.z());
+            replies.put(p.pos(),new ServuxQuery.Snapshot(System.currentTimeMillis()+2000,half));
+            query.tick();
+        }
+        scan=query.poll();
+        require(scan!=null && scan.stacks()!=null && scan.stacks().size()==54,"both complete halves yielded exactly 54 slots");
+    }
+    void startMixedStorage() {
+        var db=AutoStock.db;
+        verifyServuxFallback();
+        db.world.depot.areas.removeIf(a->a.mode()==Mode.NORMAL);
+        db.world.depot.register(mixedArea);
+        var settings=new SettingsPage(new Dashboard());
+        mc.gui.setScreen(settings);
+        clickButton(settings,"版本与更新");
+        require(mc.gui.screen() instanceof UpdatePage page && page.children().stream().anyMatch(child->
+                child instanceof net.minecraft.client.gui.components.Button button &&
+                        button.getMessage().getString().equals("检查更新") && button.active),
+                "version page offers a manual update check");
+        require(Updates.result().status()==Updates.Status.IDLE,"opening version page did not check the network");
+        mc.gui.screen().onClose();
+        var page=mixedOptions(settings);
+        clickButton(page,"恢复默认");
+        clickButton(page,"已关闭");
+        clickButton(page,"已关闭");
+        clickButton(page,"保存");
+        var saved=new Data(db.base).cfg;
+        require(saved.servuxQuery && saved.mixedStorage,"both warehouse switches saved to settings");
+        page=mixedOptions(settings);
+        require(page.children().stream().filter(child->child instanceof net.minecraft.client.gui.components.Button button &&
+                button.getMessage().getString().contains("已开启")).count()==2,"warehouse options reopen with both switches enabled");
+        clickButton(page,"恢复默认");
+        clickButton(page,"保存");
+        saved=new Data(db.base).cfg;
+        require(!saved.servuxQuery && !saved.mixedStorage,"restoring warehouse defaults writes both disabled switches");
+        page=mixedOptions(settings);
+        clickButton(page,"已关闭");
+        clickButton(page,"保存");
+        saved=new Data(db.base).cfg;
+        require(saved.servuxQuery && !saved.mixedStorage,"Servux switch saves independently from mixed storage");
+        mixedScan();
+        stage=82;tick=0;
+    }
+    OptionsPage mixedOptions(SettingsPage settings) {
+        clickButton(settings,"仓库与扫描");
+        return (OptionsPage)mc.gui.screen();
+    }
+    void mixedTransfer() throws Exception {
+        var db=AutoStock.db;
+        var dashboard=new Dashboard();
+        mc.gui.setScreen(dashboard);
+        clickButton(dashboard,"导入 / 导出");
+        var page=(TransferPage)mc.gui.screen();
+        clickButton(page,"导出文件");
+        Path file=Path.of(page.field);
+        require(Files.isRegularFile(file),"warehouse and rules export created a handoff file");
+        db.world.depot.forget(new Node(source,null),mixedRod);
+        require(db.world.depot.normalCount(mixedRod,true)==8,"test edit removed the near source before import");
+        clickButton(page,"预览导入");
+        require(page.pending!=null && page.pending.format().equals(Transfer.FORMAT) &&
+                        page.pending.warehouse().normalSources(mixedRod).size()==2 &&
+                        page.pending.warehouse().normalCount(mixedRod,true)==11 &&
+                        page.pending.warehouse().bulkSource(mixedRod).node().p().equals(bulk),
+                "import preview accepts mixed, duplicate normal, and bulk binding for the same item");
+        clickButton(page,"备份并替换当前仓库");
+        var persisted=Data.load(db.folder.resolve("warehouse.json"),Data.World.class,null).depot;
+        require(db.world.depot.normalCount(mixedRod,true)==11 && persisted.normalCount(mixedRod,true)==11 &&
+                        persisted.normalSources(mixedRod).size()==2 && persisted.normalCount(mixedGlass,true)==10 &&
+                        db.cfg.servuxQuery && db.cfg.mixedStorage,
+                "import restored and persisted mixed warehouse stock and settings");
+        try (var files=Files.list(db.folder.resolve("backups"))) {
+            var backup=files.max(Comparator.naturalOrder()).orElseThrow();
+            require(Transfer.read(backup,db.dimension).warehouse().normalCount(mixedRod,true)==8,
+                    "import backed up the pre-import warehouse");
+        }
+    }
+    void mixedStorageOrder() throws Exception {
+        var db=AutoStock.db;
+        var wh=db.world.depot;
+        if (stage==84) {
+            if (serverTask!=null) return;
+            mixedScan();
+            next();return;
+        }
+        if (stage==86) {
+            if (serverTask!=null) return;
+            efficiencyStart(List.of(new Rules.Request(mixedTear,11),new Rules.Request(mixedRod,3),
+                    new Rules.Request(mixedMembrane,3)),"全部 · mixed-storage.litematic");
+            next();return;
+        }
+        var active=AutoStock.task;
+        if (active.paused) throw new AssertionError(active.info()+" · "+active.reason);
+        if ((stage==87 || stage==89) && !active.finished) {
+            var f=(Fulfill)active;
+            if (f.fetch.box!=null && f.fetch.box.phase==BoxRun.Phase.MINE) mixedMined=true;
+            if (stage==89 && f.fetch.shelf!=null) mixedVisits.add(f.fetch.shelf.node().p());
+            if (serverTask==null) runServer(this::machine);
+            return;
+        }
+        if (!active.finished || serverTask!=null) return;
+        if (stage==82) {
+            require(!wh.scanMarks.get(mixedArea).green() && wh.normalCount(mixedTear,false)==0,
+                    "legacy scan rejects mixed containers when the switch is off");
+            var settings=new SettingsPage(new Dashboard());
+            mc.gui.setScreen(settings);
+            var page=mixedOptions(settings);
+            clickButton(page,"已关闭");
+            clickButton(page,"保存");
+            mixedScan();next();return;
+        }
+        if (stage==83) {
+            require(wh.scanMarks.get(mixedArea).green() && wh.retry.isEmpty() &&
+                    wh.normalSources(mixedTear).size()==2 && wh.normalCount(mixedTear,true)==9 &&
+                    wh.normalCount(mixedRod,true)==6 && wh.normalCount(mixedMembrane,true)==9,
+                    "Servux unavailable: ordinary menu scan indexed both mixed barrels and the mixed loan box");
+            runServer(w->{var origin=at(w,source);origin.setItem(2,new ItemStack(Items.GLASS,10));origin.setChanged();});
+            next();return;
+        }
+        if (stage==85) {
+            require(wh.scanMarks.get(mixedArea).green() && wh.normalCount(mixedRedstone,true)==0 &&
+                    wh.normalCount(mixedGlass,true)==10 && wh.normalCount(mixedTear,true)==9,
+                    "rescan replaced obsolete stock and counted each source once");
+            runServer(w->{var origin=at(w,source);origin.setItem(0,new ItemStack(Items.GHAST_TEAR,2));origin.setChanged();});
+            next();return;
+        }
+        if (stage==88) {
+            wh.register(new Area(Mode.NORMAL,mixedFar,mixedFar));
+            wh.register(new Area(Mode.BULK,bulk,bulk));
+            require(wh.record(new ScanTarget(new Node(mixedFar,null),Mode.NORMAL),Map.of(mixedRod,8),false,true).startsWith("成功") &&
+                    wh.record(new ScanTarget(new Node(bulk,null),Mode.BULK),Map.of(mixedRod,5),false,true).startsWith("成功"),
+                    "same item bound to two ordinary sources and one bulk source");
+            mixedTransfer();
+            db.cfg.refillMillis=300; // Fast outage simulation for this order only.
+            efficiencyStart(List.of(new Rules.Request(mixedRod,2)),"全部 · mixed-bulk-fallback.litematic");
+            next();return;
+        }
+        var f=(Fulfill)active;
+        if (stage==89) {
+            require(new ArrayList<>(mixedVisits).equals(List.of(bulk,source)) &&
+                            f.failedSources.getOrDefault(bulk,"").contains("大宗未补盒") &&
+                            f.checked.contains(bulk) && !f.checked.contains(mixedFar) &&
+                            f.order.obtained.equals(Map.of(mixedRod,2)) &&
+                            f.order.stored.equals(Map.of(mixedRod,2)) && f.order.toStore()==0,
+                    "bulk outage fell back to the nearest normal source and never inspected the farther source "+mixedVisits);
+            require(wh.normalCount(mixedRod,true)==9 && wh.normalSources(mixedRod).size()==2,
+                    "mixed warehouse counts reflect the successful withdrawal and untouched farther source");
+            db.cfg.refillMillis=4000;
+            db.cfg.mixedStorage=db.cfg.servuxQuery=false;
+            db.settings();
+            runServer(w->{
+                require(at(w,bulk).isEmpty() && ItemStack.matches(at(w,source).getItem(1),new ItemStack(Items.BLAZE_ROD,1)) &&
+                                ItemStack.matches(at(w,mixedFar).getItem(0),new ItemStack(Items.BLAZE_ROD,8)),
+                        "server left the distant barrel untouched after fulfilling the fallback order");
+                efficiencyDelivery(w,1,Map.of(mixedRod,2));
+            });
+            stage=11;tick=0;return;
+        }
+        var shipped=Map.of(mixedTear,7,mixedRod,3,mixedMembrane,3);
+        require(f.order.obtained.equals(shipped) && f.order.stored.equals(shipped) && f.order.crafted.isEmpty(),
+                "projection took exact live stock across two mixed barrels and a returned box "+f.order.obtained);
+        require(mixedMined && f.order.toStore()==4 && f.order.issues.keySet().equals(Set.of(mixedTear)) &&
+                Files.readString(f.reportPath).lines().anyMatch(l->l.contains("原始需求缺") && l.contains("4")),
+                "live shortage of four appears in the saved report");
+        runServer(w->{
+            var origin=at(w,source);
+            var other=at(w,mixedSecond);
+            require(origin.getItem(0).isEmpty() && other.getItem(0).isEmpty() &&
+                    ItemStack.matches(origin.getItem(1),new ItemStack(Items.BLAZE_ROD,3)) &&
+                    ItemStack.matches(origin.getItem(2),new ItemStack(Items.GLASS,10)),
+                    "server barrels kept unrelated and leftover loose stock in their original slots");
+            var returned=other.getItem(8);
+            require(returned.is(Items.DYED_SHULKER_BOX.blue()) && Slots.counts(Slots.contents(returned)).equals(
+                    Map.of(mixedMembrane,6,"minecraft:feather",7)),"mixed blue box returned to slot 8 with unrelated feathers intact");
+            require(ItemStack.matches(w.getServer().getPlayerList().getPlayers().getFirst().getInventory().getItem(9),
+                    new ItemStack(Items.COBBLESTONE,12)),"personal carried stock is intact");
+            efficiencyDelivery(w,0,shipped);
+            at(w,bulk).clearContent();
+            at(w,bulk).setChanged();
+        });
+        next();
     }
     void fixture(ServerLevel w) {
         var pl=w.getServer().getPlayerList().getPlayers().getFirst();
@@ -303,6 +918,9 @@ public final class Integration implements ClientModInitializer {
             pl.getInventory().setItem(11,new ItemStack(Items.EXPERIENCE_BOTTLE,7));
             wornBoots(w,true);
         }
+        if (efficiency()) efficiencyFixture(w);
+        if (stockCheck()) stockFixture(w);
+        if (mixedStorage()) mixedFixture(w);
         if (grounded()) pl.connection.teleport(2.1,Y,1.9,0f,0f);
         else if (recess()) pl.connection.teleport(2.5,Y,4.5,0f,0f);
         else pl.connection.teleport(0.5,Y,0.5,0f,0f);
@@ -469,6 +1087,10 @@ public final class Integration implements ClientModInitializer {
         }
         var db=AutoStock.db;
         var wh=db.world.depot;
+        // Test profiles persist across launches. Restore the timing and feature defaults
+        // before a different suite simulates a delayed refill.
+        db.cfg.refillMillis=4000;
+        db.cfg.mixedStorage=db.cfg.servuxQuery=false;
         db.cfg.noCraft.clear();
         db.cfg.choices.clear();
         db.settings();
@@ -1072,8 +1694,169 @@ public final class Integration implements ClientModInitializer {
             next();return;
         }
         require(wh.cases("minecraft:stone").size()==1,"empty rescan retains binding");
-        runServer(w->require(at(w,p(2,2)).countItem(Items.DIAMOND_BOOTS)==2 &&
-                at(w,xp).countItem(Items.EXPERIENCE_BOTTLE)==10,"non-mending boots stored without XP"));
+        runServer(w->{
+            require(at(w,p(2,2)).countItem(Items.DIAMOND_BOOTS)==2 &&
+                    at(w,xp).countItem(Items.EXPERIENCE_BOTTLE)==10,"non-mending boots stored without XP");
+            at(w,source).setItem(4,caseOfStone());
+            set(w,maintenanceCopper,Blocks.BARREL);
+            fill(w,maintenanceCopper,Items.COPPER_INGOT,8);
+            fill(w,stone,Items.AMETHYST_SHARD,4);
+        });
+        next();
+    }
+    static final P maintenanceCopper=p(5,2);
+    static final String copperId="minecraft:copper_ingot",stoneId="minecraft:stone",ironBlockId="minecraft:iron_block";
+    int removedCaseSlot=-1;
+    boolean resumedWithoutCase;
+    void startMaintenanceOrder(Rules.Request... items) {
+        var ticket=Rules.prepare(List.of(items),Catalog::size,Set.of(),List.of());
+        AutoStock.start(new Fulfill(mc,AutoStock.db,ticket,"projection",AutoStock.recipes()));
+        next();
+    }
+    void maintenanceOrders() throws Exception {
+        var wh=AutoStock.db.world.depot;
+        if (stage==65) {
+            if (serverTask!=null || tick<10) return;
+            wh.register(new Area(Mode.NORMAL,maintenanceCopper,stone));
+            wh.register(new Area(Mode.BULK,bulk,bulk));
+            wh.set(new Shelf(new Node(maintenanceCopper,null),Mode.NORMAL,copperId,0,false,""));
+            wh.set(new Shelf(new Node(source,null),Mode.BULK,stoneId,0,true,"",true));
+            wh.set(new Shelf(new Node(bulk,null),Mode.BULK,ironBlockId,0,true,""));
+            startMaintenanceOrder(new Rules.Request(stoneId,1728),new Rules.Request(copperId,3),
+                    new Rules.Request(ironBlockId,1),new Rules.Request("minecraft:spyglass",1));
+            return;
+        }
+        if (stage==67) {
+            if (serverTask!=null || tick<10) return;
+            startMaintenanceOrder(new Rules.Request(stoneId,1728),new Rules.Request(copperId,2));
+            return;
+        }
+        var f=(Fulfill)AutoStock.task;
+        if (stage==66) {
+            if (f.position().equals(stone.toString())) throw new AssertionError("opened unbound supply barrel");
+        } else if (removedCaseSlot<0 && f.stage==Fulfill.Stage.STORE &&
+                f.order.boxed.equals(Map.of(stoneId,1728))) {
+            int slot=f.cargo.boxSlot;
+            require(slot>=0 && stoneId.equals(Slots.fullCase(f.cargo.inv.getItem(slot))),"direct case held before storage");
+            f.pause("integration removing direct case before storage");
+            removedCaseSlot=slot;
+            runServer(w->{
+                var player=w.getServer().getPlayerList().getPlayers().getFirst();
+                require(stoneId.equals(Slots.fullCase(player.getInventory().getItem(slot))),"server holds the same direct case");
+                player.getInventory().removeItemNoUpdate(slot);
+                player.containerMenu.broadcastFullState();
+            });
+            return;
+        } else if (removedCaseSlot>=0 && !resumedWithoutCase) {
+            if (serverTask!=null || !f.cargo.inv.getItem(removedCaseSlot).isEmpty()) return;
+            require(f.paused,"removed case synchronized while paused");
+            f.forceResume();
+            require(!f.paused,"force resume accepted missing direct case");
+            resumedWithoutCase=true;
+            return;
+        }
+        if (f.stage==Fulfill.Stage.PICKUP && !f.finished && serverTask==null) runServer(this::machine);
+        task();
+        if (!f.finished || serverTask!=null) return;
+        require(mc.player.getItemBySlot(EquipmentSlot.FEET).isEmpty(),"maintenance orders ran without boots");
+        if (stage==66) {
+            require(f.order.stored.equals(Map.of(stoneId,1728,copperId,3,ironBlockId,1)),
+                    "stored goods from stale normal, bulk loose, and bulk case records");
+            String report=Files.readString(f.reportPath);
+            require(f.order.issues.containsKey("minecraft:spyglass") &&
+                    report.lines().anyMatch(line->line.contains("原始需求缺") && line.contains("紫水晶碎片")) &&
+                    !report.contains("minecraft:amethyst_shard") && !wh.shelves.containsKey(stone),
+                    "missing material reported in Chinese without scanning unbound supply");
+            runServer(w->{
+                require(at(w,source).countItem(Items.SHULKER_BOX)==0 && at(w,bulk).countItem(Items.IRON_BLOCK)==63 &&
+                        at(w,maintenanceCopper).countItem(Items.COPPER_INGOT)==5,"reopened all three bound supply containers");
+                at(w,source).setItem(4,caseOfStone());
+            });
+            next();return;
+        }
+        require(resumedWithoutCase && f.order.stored.equals(Map.of(copperId,2)) &&
+                f.order.boxed.isEmpty() && f.order.transit.isEmpty() && !f.order.skipped.isEmpty(),
+                "missing direct case skipped without deposit and later copper order completed");
+        runServer(w->{
+            var dst=at(w,p(2,2));
+            int cases=0,copper=0;
+            for (int i=0;i<dst.getContainerSize();i++) {
+                var stack=dst.getItem(i);
+                if (stoneId.equals(Slots.fullCase(stack))) cases++;
+                if (Catalog.box(stack)) for (var item:Slots.contents(stack))
+                    if (item.is(Items.COPPER_INGOT)) copper+=item.getCount();
+            }
+            require(cases==3 && copper==5 && at(w,stone).countItem(Items.AMETHYST_SHARD)==4,
+                    "physical storage and unbound supply match the order result");
+            for (int i=0;i<dst.getContainerSize();i++)
+                if (dst.getItem(i).isEmpty()) dst.setItem(i,new ItemStack(Items.DIRT,64));
+        });
+        next();
+    }
+    int dropStorageSlot=-1;
+    void maintenanceDrops() {
+        if (stage==69) {
+            if (serverTask!=null || tick<10) return;
+            startMaintenanceOrder(new Rules.Request(copperId,1));
+            AutoStock.task.delay=12;
+            runServer(w->scatter(w,w.getServer().getPlayerList().getPlayers().getFirst(),new ItemStack(Items.FEATHER,4)));
+            return;
+        }
+        var f=(Fulfill)AutoStock.task;
+        var inv=mc.player.getInventory();
+        if (f.paused && f.extras.running()) {
+            if (dropStorageSlot<0) {
+                require(f.reason.contains("杂物槽") && inv.countItem(Items.FEATHER)==4,"full storage paused extra drop transfer");
+                dropStorageSlot=26;
+                runServer(w->{
+                    var dst=at(w,p(2,2));
+                    require(dst.getItem(dropStorageSlot).is(Items.DIRT),"storage has temporary filler at destination");
+                    dst.removeItemNoUpdate(dropStorageSlot);
+                });
+            } else if (serverTask==null) {
+                f.forceResume();
+                require(!f.paused,"force resume accepted skipped extra drop transfer");
+            }
+            return;
+        }
+        if (f.stage==Fulfill.Stage.PICKUP && !f.finished && serverTask==null) runServer(this::machine);
+        task();
+        if (!f.finished || serverTask!=null) return;
+        require(dropStorageSlot>=0 && f.order.skipped.stream().anyMatch(s->s.contains("转存杂物")) &&
+                f.order.stored.equals(Map.of(copperId,1)) && inv.countItem(Items.FEATHER)==4,
+                "skipped extra drops remained in the bag and copper was deposited");
+        runServer(w->{
+            var dst=at(w,p(2,2));
+            var delivered=dst.getItem(dropStorageSlot);
+            require(Catalog.box(delivered) && Slots.counts(Slots.contents(delivered)).equals(Map.of(copperId,1)) &&
+                    dst.countItem(Items.FEATHER)==0,"storage contains only the verified copper delivery");
+            dst.removeItemNoUpdate(25);
+            fill(w,maintenanceCopper,Items.COBBLESTONE,8);
+            at(w,bulk).clearContent();
+        });
+        next();
+    }
+    void maintenanceCustom() throws Exception {
+        var wh=AutoStock.db.world.depot;
+        String cobble="minecraft:cobblestone",cane="minecraft:sugar_cane";
+        if (stage==71) {
+            if (serverTask!=null || tick<10) return;
+            wh.set(new Shelf(new Node(maintenanceCopper,null),Mode.NORMAL,cobble,2,false,""));
+            wh.set(new Shelf(new Node(bulk,null),Mode.BULK,cane,0,true,""));
+            var ticket=Rules.prepare(List.of(new Rules.Request("minecraft:furnace",1),
+                    new Rules.Request("minecraft:paper",1)),Catalog::size,Set.of(),List.of());
+            AutoStock.start(new Fulfill(mc,AutoStock.db,ticket,Preview.CUSTOM,AutoStock.recipes()));
+            next();return;
+        }
+        var f=(Fulfill)AutoStock.task;
+        if (f.stage==Fulfill.Stage.PICKUP && !f.finished && serverTask==null) runServer(this::machine);
+        task();
+        if (!f.finished || serverTask!=null) return;
+        require(f.order.obtained.equals(Map.of(cobble,8)) && f.order.crafted.equals(Map.of("minecraft:furnace",1))
+                && f.order.stored.equals(f.order.crafted),"custom order rechecked insufficient same-type input and crafted a furnace");
+        require(wh.byItem(cane).missing() && f.checked.contains(bulk) &&
+                Files.readString(f.reportPath).lines().anyMatch(l->l.contains("原始需求缺") &&
+                l.contains("甘蔗") && l.contains("大宗未补盒")),"confirmed empty bulk slot reports Chinese material after waiting");
         stage=11;tick=0;
     }
     void loop(Minecraft app) {
@@ -1128,6 +1911,9 @@ public final class Integration implements ClientModInitializer {
                         lastYaw=mc.player.getYRot();stage=40;tick=0;return;
                     }
                     setup();
+                    if (efficiency()) {startEfficiency();return;}
+                    if (stockCheck()) {startStockCheck();return;}
+                    if (mixedStorage()) {startMixedStorage();return;}
                     if (suite.equals("maintenance")) {startMaintenance();return;}
                     if (multiOrder()) {
                         var db=AutoStock.db;
@@ -1159,6 +1945,12 @@ public final class Integration implements ClientModInitializer {
                     mc.gui.setScreen(new Dashboard());next();
                 }
                 case 60,61,62,63,64 -> maintenance();
+                case 65,66,67,68 -> maintenanceOrders();
+                case 69,70 -> maintenanceDrops();
+                case 71,72 -> maintenanceCustom();
+                case 73,74,75,76,77 -> efficiencyOrder();
+                case 78,79,80,81 -> stockOrder();
+                case 82,83,84,85,86,87,88,89 -> mixedStorageOrder();
                 case 40 -> {
                     if (tick>320) throw new AssertionError("sprint route timeout "+mc.player.position());
                     var target=leg==0?p(20,0):p(0,0);

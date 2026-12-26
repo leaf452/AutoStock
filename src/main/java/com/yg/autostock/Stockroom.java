@@ -22,11 +22,13 @@ final class Stockroom extends Page {
     private static long until;
     private static String name;
     static void clear() {mark=null;region=null;}
+    private static int highlightSeconds() {return Math.clamp(AutoStock.db.cfg.highlightSeconds,1,600);}
+    static String highlightDuration() {return highlightSeconds()+" 秒";}
     static void highlight(Area area) {
-        mark=null;region=area;until=System.nanoTime()+30_000_000_000L;
+        mark=null;region=area;until=System.nanoTime()+highlightSeconds()*1_000_000_000L;
     }
     static void highlight(Node node,String label) {
-        region=null;mark=node; name=label; until=System.nanoTime()+30_000_000_000L;
+        region=null;mark=node; name=label; until=System.nanoTime()+highlightSeconds()*1_000_000_000L;
     }
     static void draw(Minecraft mc) {
         if (mark==null && region==null) return;
@@ -51,6 +53,8 @@ final class Stockroom extends Page {
     }
     private final Scroller scroll=new Scroller();
     List<Shelf> entries=List.of();
+    private List<Row> records=List.of();
+    private record Row(Shelf summary,List<Shelf> locations) {}
     String query="";
     Mode section=Mode.NORMAL;
     boolean warningsOnly;
@@ -93,23 +97,57 @@ final class Stockroom extends Page {
     }
     void filter() {
         String key=query.strip().toLowerCase(Locale.ROOT);
-        entries=sorted(wh,db.cfg.stockSort,section,warningsOnly,key);
+        records=rows(wh,db.cfg.stockSort,section,warningsOnly,key,db.cfg.mixedStorage);
+        entries=records.stream().map(Row::summary).toList();
         scroll.layout(x+w-15,y+TOP,visible*SIDE,Math.ceilDiv(entries.size(),cols),visible);
-        hint=section==Mode.BULK?"§b蓝标 散料潜影盒   §6金标 满盒箱":"普通物品  ·  "+entries.size()+" 个货位  ·  异常 "+
-                entries.stream().filter(Stockroom::warning).count();
+        long locations=records.stream().flatMap(r->r.locations().stream()).map(Shelf::node).distinct().count();
+        long anomalies=entries.stream().filter(Stockroom::warning).count();
+        hint=section==Mode.BULK?"§b蓝标 散料潜影盒   §6金标 满盒箱":"普通物品  ·  "+entries.size()+" 种  ·  "+locations+
+                " 个货位  ·  异常 "+anomalies+(db.cfg.mixedStorage?"":"  ·  混放已关闭");
     }
     static List<Shelf> sorted(Warehouse wh,Sort sort,Mode section,boolean warningsOnly,String key) {
+        return rows(wh,sort,section,warningsOnly,key,false).stream().map(Row::summary).toList();
+    }
+    private static List<Row> rows(Warehouse wh,Sort sort,Mode section,boolean warningsOnly,String key,boolean mixed) {
         Comparator<Shelf> order=switch(sort) {
             case COUNT -> Comparator.comparingInt(Shelf::quantity).reversed();
             case CREATIVE -> Comparator.comparingInt(s->Catalog.creativeIndex(s.item()));
             case ID -> Comparator.comparing(Shelf::item);
         };
-        return wh.shelves.values().stream().filter(s->s.mode()==section && !wh.excluded(s.node()))
-                .filter(s->warningsOnly?warning(s):s.cases() || (s.quantity()>0 && !s.missing())).filter(s->{
-                    if (key.isEmpty()) return true;
-                    var e=Catalog.items.get(s.item());
-                    return ((e==null?s.item():e.search())+" "+s.node().p()+" "+s.status()).contains(key);
-                }).sorted(order.thenComparing(Shelf::item)).toList();
+        List<Row> rows=new ArrayList<>();
+        if (section==Mode.NORMAL) {
+            for (var sources:wh.sources().values()) {
+                List<Shelf> locations=sources.stream().filter(s->s.mode()==Mode.NORMAL).toList();
+                if (locations.isEmpty()) continue;
+                Shelf first=locations.getFirst();
+                boolean conflict=locations.stream().anyMatch(s->!wh.allowed(s,mixed));
+                boolean problem=locations.stream().anyMatch(Stockroom::warning);
+                long count=locations.stream().filter(s->!s.missing()).mapToLong(Shelf::quantity).sum();
+                if (warningsOnly ? !conflict && !problem : count<=0 && !conflict) continue;
+                String message=conflict?"混放已关闭，货位冲突":problem?"部分货位异常":"";
+                Shelf summary=new Shelf(first.node(),Mode.NORMAL,first.item(),(int)Math.min(Integer.MAX_VALUE,count),
+                        locations.stream().allMatch(Shelf::missing),message,false);
+                if (matches(key,summary,locations)) rows.add(new Row(summary,locations));
+            }
+        } else {
+            for (Shelf shelf:wh.shelves.values()) {
+                if (shelf.mode()!=section || wh.excluded(shelf.node())) continue;
+                if (warningsOnly ? !warning(shelf) : !shelf.cases() && (shelf.quantity()<=0 || shelf.missing())) continue;
+                var locations=List.of(shelf);
+                if (matches(key,shelf,locations)) rows.add(new Row(shelf,locations));
+            }
+        }
+        rows.sort(Comparator.comparing(Row::summary,order.thenComparing(Shelf::item)));
+        return rows;
+    }
+    private static boolean matches(String key,Shelf summary,List<Shelf> locations) {
+        if (key.isEmpty()) return true;
+        var item=Catalog.items.get(summary.item());
+        if (((item==null?summary.item():item.search())+" "+summary.item()+" "+summary.status()).contains(key)) return true;
+        return locations.stream().anyMatch(s->(coordinates(s.node())+" "+s.status()).contains(key));
+    }
+    private static String coordinates(Node node) {
+        return node.p()+(node.other()==null?"":" / "+node.other());
     }
     static String quantity(int n) {
         if(n<1000) return Integer.toString(n);
@@ -125,23 +163,72 @@ final class Stockroom extends Page {
     @Override public boolean mouseClicked(MouseButtonEvent e,boolean twice) {
         if (scroll.click(e)) return true;
         int i=at(e.x(),e.y());
-        if(i>=0 && e.button()==InputConstants.MOUSE_BUTTON_RIGHT && !AutoStock.active()) {
-            Shelf shelf=entries.get(i);
-            show(new Confirm(this,"移除货位记录？ "+Catalog.label(shelf.item())+" · "+shelf.node().p(),()->{
-                if (AutoStock.active()) throw new IllegalStateException("任务中不能移除货位");
-                wh.shelves.remove(shelf.node().p(),shelf);
-                db.save();show(this);
-            }));
-            return true;
+        if(i>=0 && e.button()==InputConstants.MOUSE_BUTTON_RIGHT) {
+            Row row=records.get(i);
+            if (row.locations().size()>1) {
+                show(new Locations(this,row.summary().item()));
+                return true;
+            }
+            if (!AutoStock.active()) {
+                confirmRemoval(this,row.locations().getFirst());
+                return true;
+            }
         }
         if(i>=0 && e.button()==InputConstants.MOUSE_BUTTON_LEFT) {
-            Shelf shelf=entries.get(i);
-            String label=Catalog.label(shelf.item());
-            highlight(shelf.node(),label);show(null);
-            AutoStock.say("§e"+label+"  "+shelf.node().p()+" · 已高亮 30 秒");
+            List<Shelf> locations=records.get(i).locations();
+            var player=minecraft.player;
+            Shelf nearest=player==null?locations.getFirst():locations.stream().min(
+                    Comparator.<Shelf,Boolean>comparing(s->s.missing() || s.quantity()<=0)
+                            .thenComparingDouble(s->s.node().dist(player.position()))).orElseThrow();
+            showLocation(nearest);
             return true;
         }
         return super.mouseClicked(e,twice);
+    }
+    private void showLocation(Shelf shelf) {
+        String label=Catalog.label(shelf.item());
+        highlight(shelf.node(),label);show(null);
+        AutoStock.say("§e"+label+"  "+shelf.node().p()+" · 已高亮 "+highlightDuration());
+    }
+    private void confirmRemoval(Page back,Shelf shelf) {
+        show(new Confirm(back,"移除货位记录？ "+Catalog.label(shelf.item())+" · "+shelf.node().p(),()->{
+            if (AutoStock.active()) throw new IllegalStateException("任务中不能移除货位");
+            wh.forget(shelf.node(),shelf.item());
+            db.save();show(back);
+        }));
+    }
+    private String locationState(Shelf shelf) {
+        String state=shelf.quantity()+" 件";
+        if (warning(shelf)) state+=" · "+shelf.status();
+        var physical=wh.shelves.get(shelf.node().p());
+        if (physical!=null && !wh.allowed(shelf,db.cfg.mixedStorage)) {
+            boolean mixed=physical.additional()!=null;
+            boolean multiple=wh.candidates(shelf.item()).size()>1;
+            state+=" · "+(mixed && multiple?"箱内混放、同物多处":mixed?"箱内混放":"同物多处")+"，取料跳过";
+        }
+        return state;
+    }
+
+    private final class Locations extends Page {
+        private final String id;
+
+        Locations(Screen parent,String id) {super(parent,"普通物品货位  /  "+Catalog.label(id));this.id=id;}
+
+        @Override void build() {
+            List<Shelf> locations=wh.normalSources(id);
+            range(locations.size(),(b-44)/24);
+            label(10,33,w-20,locations.size()+" 个货位  ·  "+id,SUB);
+            for (int i=0;i<rows && page*rows+i<total;i++) {
+                Shelf shelf=locations.get(page*rows+i);
+                int top=47+i*24;
+                label(10,top+5,w-120,coordinates(shelf.node())+"   "+locationState(shelf),
+                        warning(shelf) || !wh.allowed(shelf,db.cfg.mixedStorage)?GOLD:WHITE);
+                btn(w-105,top,46,"高亮",()->showLocation(shelf));
+                btn(w-55,top,46,"移除",()->confirmRemoval(this,shelf)).active=!AutoStock.active();
+            }
+            if (total==0) label(10,51,"没有剩余货位",SUB);
+            if (pages()>1) pager(w-97,b);
+        }
     }
     @Override public boolean mouseDragged(MouseButtonEvent e,double dx,double dy) {return scroll.drag(e)||super.mouseDragged(e,dx,dy);}
     @Override public boolean mouseReleased(MouseButtonEvent e) {return scroll.release()||super.mouseReleased(e);}
@@ -156,13 +243,14 @@ final class Stockroom extends Page {
             g.fill(a,t,a+SIDE,t+SIDE,0xff464b4f);
             g.fill(a+1,t+1,a+SIDE,t+SIDE,0xffbfc2c3);
             g.fill(a+1,t+1,a+SIDE-1,t+SIDE-1,j==hovered?0xffc7dbce:0xff787c7d);
-            var shelf=entries.get(j);String id=shelf.item();
+            var row=records.get(j);var shelf=row.summary();String id=shelf.item();
             g.item(Catalog.items.containsKey(id)?Catalog.items.get(id).icon():Catalog.stack(id),a+3,t+2);
             boolean bulk=shelf.mode()==Mode.BULK;
             if (bulk) g.fill(a+2,t+2,a+7,t+4,shelf.cases()?0xfff8cf84:0xff72ffe0);
             if (!bulk) {
                 String num=quantity(shelf.quantity());
                 g.text(font,num,a+22-font.width(num),t+13,WHITE);
+                if (row.locations().size()>1) g.text(font,quantity(row.locations().size()),a+1,t+2,TEAL);
             }
             if (warning(shelf)) {
                 g.fill(a+16,t+2,a+21,t+11,0xff8a3327);
@@ -170,10 +258,17 @@ final class Stockroom extends Page {
             }
             if (j==hovered) {
                 String label=Catalog.label(id);
-                String state=bulk?(shelf.cases()?"满盒箱":"散料潜影盒"):"普通 · "+shelf.quantity()+" 件";
+                String state=bulk?(shelf.cases()?"满盒箱":"散料潜影盒"):"普通 · "+shelf.quantity()+" 件 · "+row.locations().size()+" 个货位";
                 if (warning(shelf)) state+=" · "+shelf.status();
-                tip(g,mx,my,label,"§7"+id,"§b"+state,"§e"+shelf.node().p(),
-                        AutoStock.active()?"左键高亮容器":"左键高亮容器 · 右键移除记录");
+                List<String> tipLines=new ArrayList<>(List.of(label,"§7"+id,"§b"+state));
+                for (Shelf location:row.locations().stream().limit(5).toList()) {
+                    String text="§e"+coordinates(location.node());
+                    tipLines.add(bulk?text:text+" · "+locationState(location));
+                }
+                if (row.locations().size()>5) tipLines.add("§7另有 "+(row.locations().size()-5)+" 个货位");
+                tipLines.add((bulk?"左键高亮 ":"左键高亮最近有货位置 ")+highlightDuration()+
+                        (row.locations().size()>1?" · 右键查看货位":AutoStock.active()?"":" · 右键移除记录"));
+                tip(g,mx,my,tipLines.toArray(String[]::new));
             }
         }
         if (entries.isEmpty()) g.centeredText(font,"暂无匹配的货位",x+w/2,y+TOP+20,SUB);

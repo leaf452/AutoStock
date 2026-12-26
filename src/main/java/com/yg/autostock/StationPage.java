@@ -69,7 +69,7 @@ final class StationPage extends Page {
             Object value=point.get(wh.station);
             if (value!=null) {
                 Stockroom.highlight(value instanceof Node n?n:new Node((P)value,null),point.label);
-                show(null);AutoStock.say("§e已高亮 30 秒 · "+point.label);
+                show(null);AutoStock.say("§e已高亮 "+Stockroom.highlightDuration()+" · "+point.label);
                 return true;
             }
         }
@@ -85,8 +85,9 @@ final class StationPage extends Page {
         var station=wh.station;
         int count=0;
         for (var point:points) if (point.get(station)!=null) count++;
-        label(10,34,w-20,station.complete()?"已登记 · 同一成品需制作超过 4 盒时自动使用":"已登记 "+count+" / "+points.length+
-                " · 集齐后自动使用",TEAL);
+        String mode=!db.cfg.useStation?"大单自动投料已关闭":db.cfg.stationBoxes==0?"需要合成时自动使用":
+                "同一成品需制作超过 "+db.cfg.stationBoxes+" 盒时自动使用";
+        label(10,34,w-20,(station.complete()?"已登记":"已登记 "+count+" / "+points.length)+" · "+mode,TEAL);
         range(points.length,(b-50)/21);
         boolean editing=!AutoStock.active();
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
@@ -99,7 +100,7 @@ final class StationPage extends Page {
             if (value!=null) draws.add((g,mx,my)->{
                 if (over(mx,my,8,y,w-117,20)) {
                     g.outline(x+8,this.y+y,w-117,20,TEAL);
-                    tip(g,mx,my,point.label+" · "+location,"高亮点位");
+                    tip(g,mx,my,point.label+" · "+location,"高亮点位 "+Stockroom.highlightDuration());
                 }
             });
             btn(w-109,y,58,point==Point.STAND?"记录脚下":value==null?"选点":"重选",()->choose(point)).active=editing;

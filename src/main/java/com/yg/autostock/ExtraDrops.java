@@ -24,6 +24,7 @@ final class ExtraDrops {
         this.f=f;Arrays.fill(marked,ItemStack.EMPTY);
     }
     boolean running() {return running;}
+    int reservedFood(int slot) {return marked[slot].getCount();}
     boolean pendingAtTable() {return !atTable.isEmpty() || !receipts.isEmpty();}
     CraftBalance includingPickups(CraftBalance expected) {return expected.plus(receipts);}
     void balanced() {
@@ -41,10 +42,8 @@ final class ExtraDrops {
                 if (stack.isEmpty() || !e.getKey().equals(CraftBalance.key(stack))) continue;
                 int n=Math.min(left,cargo.owned(i));
                 if (n==0) continue;
-                if (!marked[i].isEmpty() && !Slots.same(marked[i],stack))
-                    throw new IllegalStateException("合成期间杂物槽发生变化");
+                if (f.db.cfg.storeDrops) marked[i]=withPickup(i,stack,n);
                 cargo.original[i]=stack.copyWithCount(cargo.original[i].getCount()+n);
-                marked[i]=stack.copyWithCount(marked[i].getCount()+n);
                 left-=n;
                 e.setValue(left);
             }
@@ -53,7 +52,7 @@ final class ExtraDrops {
         atTable.clear();
     }
     private boolean held() {return Arrays.stream(marked).anyMatch(s->!s.isEmpty());}
-    boolean needsSpace() {return held() && f.cargo.free()<=1;}
+    boolean needsSpace() {return f.db.cfg.storeDrops && held() && f.cargo.free()<=1;}
     private boolean jobBox(ItemStack s) {
         if (!Catalog.box(s)) return false;
         var borrowed=f.fetch.box;
@@ -65,11 +64,9 @@ final class ExtraDrops {
         receipts.merge(CraftBalance.key(stack),count,Integer::sum);
         lastPickup=f.tick;
     }
-    private void mark(int i,int n) {
-        var live=f.cargo.inv.getItem(i);
+    private ItemStack withPickup(int i,ItemStack live,int n) {
         if (!marked[i].isEmpty() && !Slots.same(marked[i],live)) throw new IllegalStateException("杂物所在格已变化");
-        f.cargo.protectPickup(i,n);
-        marked[i]=live.copyWithCount(marked[i].getCount()+n);
+        return live.copyWithCount(marked[i].getCount()+n);
     }
     private boolean observe() {
         var gains=new LinkedHashMap<ItemStackTemplate,Integer>();
@@ -88,7 +85,11 @@ final class ExtraDrops {
             if (++waiting<=6) return false; // inventory and pickup packets can straddle ticks
             return true;
         }
-        for (int i=0;i<36;i++) if (delta[i]>0) mark(i,delta[i]);
+        for (int i=0;i<36;i++) if (delta[i]>0) {
+            var extra=f.db.cfg.storeDrops?withPickup(i,f.cargo.inv.getItem(i),delta[i]):ItemStack.EMPTY;
+            f.cargo.protectPickup(i,delta[i]);
+            marked[i]=extra;
+        }
         receipts.clear();waiting=0;
         return true;
     }
@@ -109,6 +110,11 @@ final class ExtraDrops {
         if (f.stage==Stage.CRAFT && f.workshop.busy()) return true;
         if (!running && !held() && receipts.isEmpty() && waiting==0 && f.cargo.matchesExpected()) return true;
         if (!observe()) return false;
+        if (!f.db.cfg.storeDrops) {
+            if (held()) Arrays.fill(marked,ItemStack.EMPTY);
+            // Verify any transfer already sent before yielding back to the order.
+            if (running && !changed.isEmpty()) verify=true;
+        }
         if (!running && held() && canLeave()) {
             f.cargo.check();f.resetAccess();running=true;resume();
         }
@@ -116,6 +122,16 @@ final class ExtraDrops {
         f.cargo.check();store();return false;
     }
     void resume() {tried.clear();searched.clear();}
+
+    void skip() {
+        var held=f.cargo.manifest(Arrays.asList(marked));
+        f.order.skipped.add((verify?"复核杂物":"转存杂物")+(target==null?"":" · "+target.p())+
+                (held.isEmpty()?"":" · 待转存 "+Order.describe(held))+" · 未核实的杂物不计入库");
+        // The surviving units are already in cargo.original. Keep that floor.
+        Arrays.fill(marked,ItemStack.EMPTY);
+        running=verify=false;target=null;changed.clear();
+        rescan();
+    }
 
     void rescan() {
         receipts.clear();atTable.clear();waiting=0;resume();

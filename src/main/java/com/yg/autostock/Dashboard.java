@@ -31,7 +31,7 @@ final class Dashboard extends Page {
         if (recover) button(w-155,38,69,21,"§6强行继续",()->{
             ((Fulfill)task).forceResume();show(null);
         }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(
-                net.minecraft.network.chat.Component.literal("重新清点背包，扣除已装盒、暂存和已入库的数量")));
+                net.minecraft.network.chat.Component.literal("跳过卡住的步骤，复点背包后继续其他项目。未核实的货不算入库，本单不重复补发。")));
         button(w-83,38,70,21,active()?"继续任务":lastTicket!=null?"开始备货":"开始",()-> {
             if (active()) {
                 task.resume(); show(null);
@@ -76,7 +76,7 @@ final class Dashboard extends Page {
             show(new Readout(this,"备货报告",body));
         });
         button(w-178,5,42,18,"设置",()->show(new SettingsPage(this)));
-        if (registering()) button(w-119,5,66,18,"取消登记",()->{cancelRegistration();refresh();});
+        if (registering()) button(w-119,5,66,18,selectingStock()?"取消选区":"取消登记",()->{cancelRegistration();refresh();});
         else button(w-132,5,79,18,"导入 / 导出",()->show(new TransferPage(this))).active=!active();
         hint=active()?"任务暂停 · "+task.status:db.dimension+"  ·  "+
                 wh.areas.stream().filter(a->a.mode().supply()).count()+" 个货区";
@@ -89,9 +89,9 @@ final class OtherPoints extends Page {
     @Override void build() {
         point(0,Mode.CUTTER,"右键切石机，登记石材切割和加工的位置。");
         point(1,Mode.ROAD,"潜行右键选择第一角，潜行左键选择第二角。赶路时优先走选区内的灵魂土，支持一格高低差。");
-        point(2,null,"设置工作位、两路原料、成品出口和加工设备。单种成品需制作超过 4 盒时自动启用。");
-        point(3,Mode.FOOD,"右键存放食物的容器。扫描和备货时，饥饿值剩 3 格或更少会自动取食。");
-        point(4,Mode.XP,"右键存放附魔之瓶的容器。改名缺经验时每批取 5 瓶，修灵魂疾行靴子时每批取 10 瓶。");
+        point(2,null,"设置工作位、两路原料、成品出口和加工设备。启用条件可在「打包与等待」调整。");
+        point(3,Mode.FOOD,"右键存放食物的容器。扫描和备货时按「补给与维护」中的设置自动进食。");
+        point(4,Mode.XP,"右键存放附魔之瓶的容器。改名缺经验时每批取 5 瓶，修靴子每批用量可在「补给与维护」调整。");
         point(5,Mode.ANVIL,"右键登记铁砧，用于改名备货。铁砧损坏后会尝试用仓库现货补放。");
         hint=active()?"任务期间仅可查看":"悬停查看用途和登记方法 · 已登记位置可在登记管理中高亮";
     }
@@ -112,7 +112,7 @@ final class OtherPoints extends Page {
 final class SettingsPage extends Page {
     boolean listening;
     SettingsPage(Screen parent) {super(parent,"AutoStock  /  设置");}
-    @Override int maxHeight() {return 222;}
+    @Override int maxHeight() {return 264;}
     private void bind(InputConstants.Key key) {
         home.setKey(key);
         KeyMapping.resetMapping();
@@ -129,33 +129,68 @@ final class SettingsPage extends Page {
         if (!listening) return super.mouseClicked(e,twice);
         bind(InputConstants.Type.MOUSE.getOrCreate(e.button()));return true;
     }
-    @Override void build() {
+    private void fastCraft(int top) {
         boolean enabled=db.cfg.fastCraft;
-        tile(8,34,w-16,50,TILE);
-        label(16,44,"快速合成",WHITE);
-        btn(w-86,39,70,enabled?"§a已开启":"已关闭",()->{
+        tile(8,top,w-16,30,TILE);
+        label(16,top+5,"快速合成",WHITE);
+        btn(w-86,top+1,70,enabled?"§a已开启":"已关闭",()->{
             db.cfg.fastCraft=!enabled;
             try {db.settings();}
             catch (RuntimeException ex) {db.cfg.fastCraft=enabled;throw ex;}
             refresh();
         });
-        label(16,65,w-32,enabled?"沿用其他模组补进的材料，同一配方连续合成。":"每组合成后清空合成格，再放入下一组材料。",SUB);
-        tile(8,88,w-16,45,TILE);
-        label(16,98,"打开主界面",WHITE);
+        label(16,top+19,w-32,enabled?"沿用其他模组补进的材料，同一配方连续合成。":"每组合成后清空合成格，再放入下一组材料。",SUB);
+    }
+    private void shortcut(int top) {
+        tile(8,top,w-16,30,TILE);
+        label(16,top+5,"打开主界面",WHITE);
         String key=home.isUnbound()?"未绑定":home.getTranslatedKeyMessage().getString();
-        btn(w-179,93,110,listening?"§e请按键…":key,()->{listening=true;refresh();});
-        btn(w-65,93,49,"清除",()->bind(InputConstants.UNKNOWN)).active=!listening && !home.isUnbound();
+        int keyWidth=Math.min(110,(w-90)/2);
+        btn(w-69-keyWidth,top+1,keyWidth,listening?"§e请按键…":key,()->{listening=true;refresh();});
+        btn(w-65,top+1,49,"清除",()->bind(InputConstants.UNKNOWN)).active=!listening && !home.isUnbound();
         var conflict=Arrays.stream(minecraft.options.keyMappings).filter(k->k!=home && !home.isUnbound() && k.same(home)).findFirst();
         String help=listening?"按键盘或鼠标键绑定 · Esc 取消":conflict.isPresent()?
                 "按键冲突 · "+Component.translatable(conflict.get().getName()).getString():"点击按键修改 · 与游戏控制设置同步";
-        label(16,117,w-32,help,listening || conflict.isPresent()?GOLD:SUB);
-        label(9,142,"备货规则",TEAL);
+        label(16,top+19,w-32,help,listening || conflict.isPresent()?GOLD:SUB);
+    }
+    private void automation(int top) {
+        label(9,top+1,"自动化设置",TEAL);
+        int step=(w-12)/3;
+        var groups=List.of(OptionsPage.Group.TRANSPORT,OptionsPage.Group.PACKING,OptionsPage.Group.MAINTENANCE);
+        for (int i=0;i<groups.size();i++) {
+            var group=groups.get(i);
+            btn(8+i*step,top+12,step-4,group.title,()->show(new OptionsPage(this,group)))
+                    .setTooltip(Tooltip.create(Component.literal(group.tip)));
+        }
+    }
+    @Override void build() {
+        range(6,(b-31)/32);
         int half=(w-20)/2;
         boolean edit=!active() && minecraft.level!=null;
-        btn(8,156,half,"合成优先级",()->show(new ChoicePage(this))).active=edit;
-        btn(12+half,156,half,"不合成列表",()->show(new ItemPage(this,ItemPage.Kind.NO_CRAFT))).active=edit;
-        btn(8,179,half,"备货阈值",()->show(new TierPage(this))).active=edit;
-        btn(12+half,179,half,"备货忽略物品",()->show(new ItemPage(this,ItemPage.Kind.IGNORE))).active=edit;
+        for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
+            int top=31+i%rows*32;
+            switch (i) {
+                case 0 -> fastCraft(top);
+                case 1 -> shortcut(top);
+                case 2 -> automation(top);
+                case 3 -> {
+                    var group=OptionsPage.WAREHOUSE;
+                    btn(8,top+5,half,group.title,()->show(new OptionsPage(this,group)))
+                            .setTooltip(Tooltip.create(Component.literal(group.tip)));
+                    btn(12+half,top+5,half,"版本与更新",()->show(new UpdatePage(this)));
+                }
+                case 4 -> {
+                    label(9,top+1,"备货规则",TEAL);
+                    btn(8,top+12,half,"合成优先级",()->show(new ChoicePage(this))).active=edit;
+                    btn(12+half,top+12,half,"不合成列表",()->show(new ItemPage(this,ItemPage.Kind.NO_CRAFT))).active=edit;
+                }
+                case 5 -> {
+                    btn(8,top+5,half,"备货阈值",()->show(new TierPage(this))).active=edit;
+                    btn(12+half,top+5,half,"备货忽略物品",()->show(new ItemPage(this,ItemPage.Kind.IGNORE))).active=edit;
+                }
+            }
+        }
+        if (pages()>1) pager(8,b);
         hint=minecraft.level==null?"进入世界后可打开备货首页、修改备货规则":!edit?"任务期间不能修改备货规则":"快速合成和快捷键修改后自动保存";
     }
 }
@@ -210,7 +245,7 @@ final class Records extends Page {
                 if (e.x()>=x+8 && e.x()<x+w-(scanning?99:52)) {
                     if (r.area!=null) Stockroom.highlight(r.area);
                     else Stockroom.highlight(r.point,r.title);
-                    show(null);say("§e已高亮 30 秒 · "+r.title);
+                    show(null);say("§e已高亮 "+Stockroom.highlightDuration()+" · "+r.title);
                     return true;
                 }
             }
@@ -244,7 +279,7 @@ final class Records extends Page {
             draws.add((g,mx,my)->{
                 if (over(mx,my,8,t,right-8,20)) {
                     g.outline(x+8,y+t,right-8,20,TEAL);
-                    tip(g,mx,my,r.title,(mark==null?"":mark.detail()+" · ")+(r.area==null?"高亮点位":"高亮选区"));
+                    tip(g,mx,my,r.title,(mark==null?"":mark.detail()+" · ")+(r.area==null?"高亮点位 ":"高亮选区 ")+Stockroom.highlightDuration());
                 }
             });
             if (scanning) btn(w-99,t,44,"扫描",()->start(new Scan(minecraft,db,List.of(r.area),false))).active=!active();

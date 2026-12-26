@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "autostock",
-  "version": "1.3.0",
+  "version": "1.4.2",
   "name": "AutoStock 自动备货",
   "authors": ["leaf_4"],
   "license": "MIT",

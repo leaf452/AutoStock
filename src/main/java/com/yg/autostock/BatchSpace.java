@@ -16,6 +16,23 @@ final class BatchSpace {
     }
     private ItemStack item(String id) {return icons.computeIfAbsent(id,Catalog::stack);}
 
+    // Compare two real withdrawal/grid rehearsals. Removing a completed stack
+    // must not also free a private stack sharing that slot or loose inputs.
+    BatchSpace afterDelivery(Map<String,Integer> ready,java.util.function.Function<ItemStack,String> key) {
+        var left=new HashMap<>(ready);
+        var freed=new ArrayList<ItemStack>(live);
+        for (int i=0;i<live.size() && !left.isEmpty();i++) {
+            var stack=live.get(i);
+            if (stack.isEmpty() || Catalog.box(stack)) continue;
+            String id=key.apply(stack);
+            int remove=Math.min(left.getOrDefault(id,0),Cargo.delta(floor[i],stack));
+            if (remove<=0) continue;
+            Rules.add(left,id,-remove);
+            freed.set(i,stack.copyWithCount(stack.getCount()-remove));
+        }
+        return new BatchSpace(freed,floor,hand);
+    }
+
     // null means that even a single complete operation cannot fit. A zero-sized plan
     // still carries the planner's reason for a missing material or unavailable recipe.
     Batch largest(Planner planner,String target,int need,Map<String,Integer> loose) {

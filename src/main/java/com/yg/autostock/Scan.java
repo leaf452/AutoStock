@@ -2,6 +2,7 @@ package com.yg.autostock;
 
 import java.util.*;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.ChestBlock;
 import static com.yg.autostock.Warehouse.*;
 
@@ -18,8 +19,13 @@ final class Scan extends Task {
     private ScanTarget target;
     private int good, empty, conflict, bad;
     private int retries;
+    private final ServuxQuery remote;
+    private final Map<P,ScanTarget> pendingReads=new LinkedHashMap<>();
+    private final Set<P> fallback=new HashSet<>();
+    private int queried,opened,consecutiveFailures,unsaved;
     Scan(Minecraft mc,Data db,List<Area> regions,boolean retry) {
         super(mc,db);
+        remote=db.cfg.servuxQuery?new ServuxQuery(level):null;
         areas=List.copyOf(regions);
         for (var t:wh.retry) if (!wh.excluded(t.node())) failed.put(t.node().p(),t);
         if (retry) {
@@ -51,10 +57,13 @@ final class Scan extends Task {
             for (var a:f.affected.get(p)) mark(a).problems.add(p);
             queue.remove(p);failed.remove(p);
             var old=wh.shelves.get(p);
-            if (old!=null && old.cases()) wh.warn(old.node(),s);
+            if (old!=null) wh.warn(old.node(),s);
             if (done.add(p)) { conflict++;lines.add("冲突 · "+p+" · "+s); }
         });
+        Set<P> secondHalves=new HashSet<>();
+        for (var t:f.targets.values()) if (t.node().other()!=null) secondHalves.add(t.node().other());
         for (Shelf old : wh.shelves.values()) {
+            if (secondHalves.contains(old.node().p())) continue;
             if (!done.contains(old.node().p()) && areas.stream().anyMatch(a->a.mode()==old.mode() && old.node().in(a))
                     && level.hasChunkAt(old.node().p().pos()) && !wh.excluded(old.node()))
                 queue.putIfAbsent(old.node().p(),new ScanTarget(old.node(),old.mode()));
@@ -65,7 +74,8 @@ final class Scan extends Task {
         if (target!=null) record("失败 · 扫描被中断");
         return true;
     }
-    private void record(String msg) {
+    private void record(String msg) {record(msg,false);}
+    private void record(String msg,boolean remoteRead) {
         var n=target.node();
         boolean success=msg.startsWith("成功") || msg.startsWith("空箱");
         updateMarks(target,success);
@@ -80,18 +90,59 @@ final class Scan extends Task {
         retries=0;
         if (!msg.startsWith("空箱")) lines.add(n.p()+" · "+msg);
         target=null;
-        checkpoint();
+        if (!remoteRead || ++unsaved>=16) checkpoint();
     }
     @Override void checkpoint() {
+        unsaved=0;
         wh.scanMarks.putAll(current);
         wh.lastScan=new ArrayList<>(lines); wh.retry=new ArrayList<>(failed.values());
         db.save();
     }
-    @Override void onEnd() { lines.addFirst(status);checkpoint(); }
+    @Override void onEnd() {
+        if (remote!=null) remote.clear();
+        lines.addFirst(status);checkpoint();
+    }
+    private String sources() {
+        return remote==null?"":" · Servux "+queried+"  开箱 "+opened+(pendingReads.isEmpty()?"":"  查询中 "+pendingReads.size());
+    }
     @Override String info() {
-        return "扫描 "+done.size()+"/"+(done.size()+queue.size()+(target==null?0:1))+"  "+status;
+        return "扫描 "+done.size()+"/"+(done.size()+queue.size()+pendingReads.size()+(target==null?0:1))+sources()+"  "+status;
+    }
+    private String recordContents(ScanTarget job,List<ItemStack> stacks) {
+        boolean cases=job.mode()==Mode.BULK && level.getBlockState(job.node().p().pos()).getBlock() instanceof ChestBlock;
+        var counts=cases?Slots.cases(stacks):Slots.supply(stacks,job.mode());
+        return wh.record(job,counts,cases,db.cfg.mixedStorage);
+    }
+    // Drain loaded supply containers before walking away. Failed reads go to the manual queue once.
+    private boolean query() {
+        if (remote==null) return false;
+        remote.tick();
+        for (ServuxQuery.Result r;(r=remote.poll())!=null;) {
+            var p=r.node().p();
+            var job=pendingReads.remove(p);
+            if (job==null) continue;
+            if (r.stacks()==null || !wh.supplyArea(job.node(),job.mode())) {
+                consecutiveFailures++;
+                fallback.add(p);queue.put(p,job);
+                continue;
+            }
+            target=job;queried++;consecutiveFailures=0;
+            record(recordContents(job,r.stacks()),true);
+        }
+        if (consecutiveFailures<8 && remote.available()) {
+            for (var it=queue.entrySet().iterator();it.hasNext() && pendingReads.size()<8;) {
+                var entry=it.next();var job=entry.getValue();
+                if (fallback.contains(entry.getKey()) || !wh.supplyArea(job.node(),job.mode())) continue;
+                if (remote.offer(job.node(),job.mode())) {
+                    pendingReads.put(entry.getKey(),job);it.remove();
+                } else fallback.add(entry.getKey());
+            }
+        }
+        if (pendingReads.isEmpty()) return false;
+        status="查询供货区";return true;
     }
     @Override void step() {
+        if (target==null && query()) return;
         if (target==null && !queue.isEmpty()) {
             target=Collections.min(queue.values(),Comparator.comparingDouble(t->t.node().dist(mc.player.position())));
             queue.remove(target.node().p());
@@ -113,11 +164,14 @@ final class Scan extends Task {
             for (var a:areas) mark(a).finished=true;
             failed.values().removeIf(t-> !done.contains(t.node().p()) && areas.stream().anyMatch(a->
                     t.mode()==a.mode() && t.node().in(a) && !mark(a).unloaded));
-            finish("扫描完成 · 成功 "+good+"  空箱 "+empty+"  冲突 "+conflict+"  失败 "+bad);
+            finish("扫描完成 · 成功 "+good+"  空箱 "+empty+"  冲突 "+conflict+"  失败 "+bad+sources());
             return;
         }
         var n=target.node();
         if (wh.excluded(n)) {failed.remove(n.p());target=null; return;}
+        if (wh.areas.stream().anyMatch(a->a.mode().supply() && a.mode()!=target.mode() && n.in(a))) {
+            record("冲突 · 大宗区和普通区重叠");return;
+        }
         status="核对 "+n.p();
         switch (open(n,target.mode())) {
             case WAIT -> {}
@@ -130,10 +184,8 @@ final class Scan extends Task {
                 } else record("失败 · "+error);
             }
             case READY -> {
-                var stacks=Slots.container(menu);
-                boolean cases=target.mode()==Mode.BULK && level.getBlockState(n.p().pos()).getBlock() instanceof ChestBlock;
-                Map<String,Integer> counts=cases?Slots.cases(stacks):Slots.supply(stacks,target.mode());
-                String result=wh.record(target,counts,cases);
+                opened++;
+                String result=recordContents(target,Slots.container(menu));
                 close(); record(result);
             }
         }

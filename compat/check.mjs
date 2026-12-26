@@ -7,7 +7,7 @@ process.chdir(fileURLToPath(new URL('..',import.meta.url)));
 const pcl=(process.env.PCL_ROOT||'D:/app/pcl2/.minecraft').replaceAll('\\','/');
 const jdk=process.env.AUTOSTOCK_JDK||'C:/Program Files/Java/jdk-25.0.5.0.2';
 const versions=process.argv.slice(2);
-const suite='maintenance';
+const suite=process.env.AUTOSTOCK_CHECK_SUITE || 'maintenance';
 for(const v of versions){
   if(!['26.3','26.2','26.1','1.21.11'].includes(v))throw Error(v);
   const cur=v==='26.3',dir=path.resolve('build/targets/'+v),cwd=cur?path.resolve('build/isolated'):dir+'/check';

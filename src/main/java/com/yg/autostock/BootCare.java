@@ -26,30 +26,40 @@ final class BootCare {
     private int slot,dest,before,left,used,wait,selected;
     private float pitch;
     private boolean aiming,packed;
+    private boolean skipped;
     private String reason;
 
     BootCare(Task f) {this.f=f;}
     boolean active() {return phase!=null;}
     private ItemStack feet() {return f.mc.player.getItemBySlot(EquipmentSlot.FEET);}
     static boolean low(ItemStack s) {
-        return s.isDamageableItem() && 5L*s.getDamageValue()>=4L*s.getMaxDamage() &&
+        return low(s,20);
+    }
+    static boolean low(ItemStack s,int percent) {
+        return s.isDamageableItem() && 100L*s.getDamageValue()>=(100L-percent)*s.getMaxDamage() &&
                 s.getEnchantments().keySet().stream().anyMatch(h->h.is(Enchantments.SOUL_SPEED));
     }
     static boolean repaired(ItemStack s) {
-        return s.isDamageableItem() && 5L*s.getDamageValue()<=s.getMaxDamage();
+        return repaired(s,80);
     }
+    static boolean repaired(ItemStack s,int percent) {
+        return s.isDamageableItem() && 100L*s.getDamageValue()<=(100L-percent)*s.getMaxDamage();
+    }
+    private boolean atTarget() {return repaired(feet(),f.db.cfg.repairTo);}
     private static boolean mending(ItemStack s) {
         return s.getEnchantments().keySet().stream().anyMatch(h->h.is(Enchantments.MENDING));
     }
     boolean due() {
         var p=f.mc.player;
-        return !p.isCreative() && !p.isUsingItem() && p.onGround() && low(feet()) &&
+        return f.db.cfg.autoRepair && !skipped && !p.isCreative() && !p.isUsingItem() && p.onGround() &&
+                low(feet(),f.db.cfg.repairAt) &&
                 p.inventoryMenu.getCarried().isEmpty();
     }
+    void skip() {release();phase=null;skipped=true;}
     void start() {
         bag=new Cargo(f.mc.player.getInventory());
         slot=bag.inv.getFreeSlot();
-        if (slot<0) {f.pause("灵魂疾行靴子耐久偏低，请留一个空格维护");return;}
+        if (slot<0) {phase=Phase.FIND;f.pause("灵魂疾行靴子耐久偏低，请留一个空格维护");return;}
         boots=feet().copy();
         source=target=null;tried.clear();full.clear();searched.clear();
         used=left=0;packed=false;phase=Phase.FIND;
@@ -65,6 +75,7 @@ final class BootCare {
         aiming=false;
     }
     void resume() {
+        if (slot<0) {phase=null;return;}
         bag.check();wait=0;
         if (phase==Phase.STORE) {full.clear();searched.clear();}
     }
@@ -121,12 +132,12 @@ final class BootCare {
         }
         f.status="修靴子 · 取附魔之瓶 · "+source.p();
         if (packed && source.dist(p.position())<=36) {f.walk.stop();changeBoots(true);return;}
-        if (!packed && repaired(feet()) && f.betweenMenus()) {done("灵魂疾行靴子已修好");return;}
+        if (!packed && atTarget() && f.betweenMenus()) {done("灵魂疾行靴子已修好");return;}
         var access=f.open(source,Mode.XP);
         if (access==Task.Access.WAIT) return;
         if (access==Task.Access.FAILED) {source=null;return;}
         if (packed) {f.close();return;}
-        left=ExperienceRun.take(f,bag,slot,BATCH);
+        left=ExperienceRun.take(f,bag,slot,f.db.cfg.repairBatch);
         ExperienceRun.refresh(f,source);
         f.close();
         if (left==0) {source=null;return;}
@@ -134,7 +145,7 @@ final class BootCare {
     }
     private void launch() {
         var p=f.mc.player;
-        if (repaired(feet())) {release();phase=Phase.RETURN;return;}
+        if (atTarget()) {release();phase=Phase.RETURN;return;}
         if (++wait>100) {f.pause("修靴子时无法站稳或投掷，请核对后继续");return;}
         if (!p.onGround() || p.isUsingItem() || p.getDeltaMovement().horizontalDistanceSqr()>.0004) return;
         if (!bag.inv.getItem(slot).is(Items.EXPERIENCE_BOTTLE) || bag.owned(slot)!=left) {
@@ -158,7 +169,7 @@ final class BootCare {
     private void collect() {
         f.status="等待经验修补 · 已用 "+used+" 瓶";
         if (++wait<32) return;
-        if (repaired(feet())) {done("灵魂疾行靴子已修好");return;}
+        if (atTarget()) {done("灵魂疾行靴子已修好");return;}
         if (feet().getDamageValue()<before) {release();phase=Phase.FIND;return;}
         if (wait>=85) retire("投瓶后靴子耐久未增加");
     }

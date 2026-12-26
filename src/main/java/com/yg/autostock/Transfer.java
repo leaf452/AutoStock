@@ -8,7 +8,7 @@ import java.util.*;
 import static com.yg.autostock.Warehouse.*;
 
 final class Transfer {
-    static final String FORMAT="autostock/1";
+    static final String FORMAT="autostock/2";
     static final long LIMIT=32L*1024*1024;
     record Bundle(String format,String dimension,String created,Warehouse warehouse,Data.Config settings) {}
     private static String time() {
@@ -51,7 +51,8 @@ final class Transfer {
                 && Files.size(file)<=LIMIT,"请选择不超过 32 MiB 的交接 JSON");
         try (Reader in=Files.newBufferedReader(file)) {
             var bundle=Data.JSON.fromJson(in,Bundle.class);
-            require(bundle!=null && FORMAT.equals(bundle.format()) && bundle.warehouse()!=null,"不是支持的 AutoStock 交接文件");
+            require(bundle!=null && (FORMAT.equals(bundle.format()) || "autostock/1".equals(bundle.format())) &&
+                    bundle.warehouse()!=null,"不是支持的 AutoStock 交接文件");
             require(dimension.equals(bundle.dimension()),"维度不匹配，请前往 "+bundle.dimension());
             var wh=bundle.warehouse();
             require(wh.station!=null,"合成站记录无效");
@@ -65,10 +66,19 @@ final class Transfer {
             }
             for (Mode m:Mode.values()) if (m.point()) wh.stations(m).forEach(Transfer::point);
             var ids=new HashSet<String>();
+            var positions=new HashSet<P>();
             wh.shelves.forEach((p,s)->{
                 node(s.node());
+                require(positions.add(p) && (s.node().other()==null || positions.add(s.node().other())),
+                        "容器坐标重复 · "+p);
+                if (s.additional()!=null) {
+                    require(FORMAT.equals(bundle.format()) && s.mode()==Mode.NORMAL && !s.additional().containsKey(s.item()),
+                            "混放货位无效 · "+p);
+                    s.additional().forEach((id,count)->require(!id.isBlank() && count!=null && count>=0,"库存数量无效 · "+p));
+                }
                 require(p.equals(s.node().p()) && s.mode().supply() && s.quantity()>=0 && s.warning()!=null &&
-                        !s.item().isBlank() && (s.cases()?s.mode()==Mode.BULK:ids.add(s.item())) && !wh.excluded(s.node()) &&
+                        !s.item().isBlank() && (s.cases()?s.mode()==Mode.BULK:
+                        s.mode()==Mode.NORMAL && FORMAT.equals(bundle.format()) || ids.add(s.item())) && !wh.excluded(s.node()) &&
                         wh.areas.stream().anyMatch(a->a.mode()==s.mode() && s.node().in(a)),"货位无效或重复 · "+p);
             });
             for (var t:wh.retry) {node(t.node());require(t.mode().supply(),"重试记录类型无效");}
@@ -79,7 +89,8 @@ final class Transfer {
             wh.lastScan.forEach(Objects::requireNonNull);
             var cfg=bundle.settings();
             if (cfg!=null) {
-                require(cfg.stockSort!=null && cfg.refillMillis>=0,"设置有误");
+                require(cfg.stockSort!=null,"设置有误");
+                cfg.validateOptions();
                 cfg.ignore.forEach(Objects::requireNonNull);cfg.noCraft.forEach(Objects::requireNonNull);
                 cfg.choices.forEach((k,v)->require(k!=null && !k.isBlank() && v!=null && v.item()!=null,"选材记录有误"));
                 for (int size:List.of(16,64)) Rules.validate(cfg.tiers,size);
@@ -101,6 +112,7 @@ final class Transfer {
             db.world.depot=incoming.warehouse();
             if (replace) {
                 db.cfg=incoming.settings();
+                db.cfg.autoUpdateCheck=settings.autoUpdateCheck;
                 db.cfg.custom=settings.custom;
                 db.cfg.renamed=settings.renamed;
                 db.settings();

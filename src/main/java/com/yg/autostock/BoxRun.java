@@ -2,14 +2,18 @@ package com.yg.autostock;
 
 import java.util.*;
 import net.minecraft.core.*;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.inventory.*;
 import net.minecraft.world.item.*;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.phys.*;
 import static com.yg.autostock.Warehouse.*;
 import static com.yg.autostock.Rules.add;
 
-/** Borrow one single-material box, then return that same physical box to its exact slot. */
+/** Verify every slot throughout the loan, including unrelated contents of mixed boxes. */
 final class BoxRun {
     enum Phase { SITE, PLACE, OPEN, TAKE, VERIFY, MINE, PICKUP, RETURN, CONFIRM, STORE_EMPTY, VERIFY_EMPTY }
     final Fulfill f;
@@ -27,6 +31,8 @@ final class BoxRun {
     private int attempts,settle;
     private int time, aimed;
     private int temporary=-1,hot;
+    private int pickFrom=-1,pickHand=-1;
+    private ItemStack beforeMining=ItemStack.EMPTY;
     private boolean started;
     private boolean breaking;
     boolean breaking(BlockPos pos) {return breaking && site!=null && site.pos().equals(pos);}
@@ -44,7 +50,8 @@ final class BoxRun {
         kind=f.menu.getSlot(slot).getItem().copy();
         manifest=Slots.contents(kind);
         var counts=Slots.counts(manifest);
-        if (counts.size()!=1 || !counts.containsKey(fetch.id)) throw new IllegalStateException("仅允许借出单一物品的原料盒");
+        if (!counts.containsKey(fetch.id) || counts.size()!=1 && !fetch.mixed())
+            throw new IllegalStateException("原料盒与供货记录不符");
         if (f.mc.player.isCreative()) throw new IllegalStateException("自动拆盒需要生存模式，以免创造模式破坏空盒");
         oldHand=f.cargo.inv.getSelectedSlot();
         int slotInBag=f.cargo.hand>=0 && f.cargo.inv.getItem(f.cargo.hand).isEmpty()?f.cargo.hand:f.cargo.inv.getFreeSlot();
@@ -95,6 +102,8 @@ final class BoxRun {
         f.mc.gameMode.handleContainerInput(m.containerId,Slots.playerSlot(m,a),hotSlot,ContainerInput.SWAP,f.mc.player);
         var prev=f.cargo.expected[a];f.cargo.expected[a]=f.cargo.expected[hotSlot];f.cargo.expected[hotSlot]=prev;
         var base=f.cargo.original[a];f.cargo.original[a]=f.cargo.original[hotSlot];f.cargo.original[hotSlot]=base;
+        if (f.cargo.boxSlot==a) f.cargo.boxSlot=hotSlot;
+        else if (f.cargo.boxSlot==hotSlot) f.cargo.boxSlot=a;
         f.cargo.check();
     }
     private void prepareHand() {
@@ -105,6 +114,7 @@ final class BoxRun {
         f.cargo.boxSlot=hot;
     }
     private void restore() {
+        putPickBack();
         f.cargo.inv.setSelectedSlot(oldHand);
         if (temporary>=0) {
             transferHand(temporary,hot);
@@ -112,13 +122,69 @@ final class BoxRun {
             temporary=-1;
         }
     }
+    private static int wear(ItemStack tool) {
+        var component=tool.get(DataComponents.TOOL);
+        return component==null?1:component.damagePerBlock();
+    }
+    static int bestPick(List<ItemStack> bag,ItemStack[] original,BlockState block,int reserve) {
+        int best=-1,health=0;
+        double fastest=1;
+        for (int i=0;i<bag.size();i++) {
+            var pick=bag.get(i);
+            if (pick.isEmpty() || !pick.is(ItemTags.PICKAXES) || pick.getCount()!=1 ||
+                    !ItemStack.matches(original[i],pick)) continue;
+            int left=pick.isDamageableItem()?pick.getMaxDamage()-pick.getDamageValue():Integer.MAX_VALUE;
+            if (left<=reserve || left<=wear(pick)) continue;
+            double speed=pick.getDestroySpeed(block);
+            if (speed<=1) continue;
+            for (var e:pick.getEnchantments().entrySet()) if (e.getKey().is(Enchantments.EFFICIENCY))
+                speed+=1.0+e.getIntValue()*e.getIntValue();
+            if (speed>fastest || speed==fastest && left>health) {
+                best=i;health=left;fastest=speed;
+            }
+        }
+        return best;
+    }
+    private boolean selectPick() {
+        if (!f.db.cfg.usePickaxe) return false;
+        int slot=bestPick(f.cargo.inventory(),f.cargo.original,f.level.getBlockState(site.pos()),f.db.cfg.pickaxeReserve);
+        if (slot<0) return false;
+        pickFrom=slot;pickHand=slot<9?slot:hot;
+        beforeMining=f.cargo.inv.getItem(slot).copy();
+        if (slot>=9) transferHand(slot,hot);
+        f.cargo.inv.setSelectedSlot(pickHand);
+        return true;
+    }
+    // The server decides durability loss (including Unbreaking). Only one
+    // block's wear on this exact private pick is allowed through the ledger.
+    void syncWear() {
+        if (pickHand<0 || !started && phase!=Phase.PICKUP) return;
+        var current=f.cargo.inv.getItem(pickHand);
+        if (ItemStack.matches(current,f.cargo.expected[pickHand]) ||
+                !ItemStack.matches(beforeMining,f.cargo.expected[pickHand]) ||
+                !ItemStack.matchesIgnoringComponents(beforeMining,current,c->c==DataComponents.DAMAGE)) return;
+        int delta=current.getDamageValue()-beforeMining.getDamageValue();
+        if (delta<=0 || delta>wear(beforeMining)) return;
+        f.cargo.expected[pickHand]=current.copy();
+        f.cargo.original[pickHand]=current.copy();
+    }
+    private void putPickBack() {
+        if (pickHand<0) return;
+        if (pickFrom>=9) transferHand(pickFrom,pickHand);
+        f.cargo.inv.setSelectedSlot(oldHand);
+        beforeMining=ItemStack.EMPTY;pickFrom=pickHand=-1;
+    }
     boolean mining() {return phase==Phase.MINE && started && !f.paused && !f.finished;}
     void stop() {
         releaseSneak();
+        syncWear();
         if (started) {
             if (f.mc.gameMode!=null) f.mc.gameMode.stopDestroyBlock();
             started=false;
         }
+        if (pickHand>=0 && f.mc.level==f.level && f.mc.player!=null &&
+                f.mc.player.containerMenu==f.mc.player.inventoryMenu && f.mc.player.containerMenu.getCarried().isEmpty() &&
+                f.cargo.matchesExpected()) putPickBack();
         if (phase==Phase.MINE || phase==Phase.SITE) f.cargo.inv.setSelectedSlot(oldHand);
     }
     void resume() {
@@ -213,32 +279,36 @@ final class BoxRun {
         }
         phase=Phase.TAKE;
         int left=f.take.getOrDefault(fetch.id,0);
-        for (int i=0;i<now.size() && left>0;i++) {
+        for (int i=0;i<now.size();i++) {
             var item=now.get(i);
             if (item.isEmpty()) continue;
-            if (!Catalog.id(item).equals(fetch.id)) {f.pause("原料盒混入其他物品");return;}
+            String key=Catalog.id(item);
+            boolean primary=key.equals(fetch.id);
+            if (!primary && !fetch.mixed()) {f.pause("原料盒混入其他物品");return;}
+            int wanted=primary?left:fetch.alsoWanted(item);
+            if (wanted==0 || !primary && left>0 && Slots.counts(now).containsKey(fetch.id)) continue;
             int dest=f.cargo.destination(f.menu,item,1);
             if (dest<0) {
+                if (!primary) continue;
                 if (!f.extras.needsSpace()) blocked="背包周转空间不足";
                 break;
             }
-            int n=Math.min(left,Math.min(item.getCount(),Slots.capacity(f.menu.getSlot(dest),item)));
+            int n=Math.min(wanted,Math.min(item.getCount(),Slots.capacity(f.menu.getSlot(dest),item)));
             f.cargo.move(f.mc,f.menu,i,dest,n,false);
-            add(f.take,fetch.id,-n);add(f.order.obtained,fetch.id,n);fetch.remaining-=n;
+            fetch.received(key,n);
             manifest=Slots.container(f.menu);f.delay=2;return;
         }
         f.close();transition(Phase.VERIFY);
     }
     private void mine() {
         if (started && f.level.getBlockState(site.pos()).isAir()) {
-            started=false;
-            restore();
-            transition(Phase.PICKUP);return;
+            mined();return;
         }
-        if (f.mc.player.isCreative() || !valid() || !f.cargo.inv.getItem(hot).isEmpty()) {
+        if (f.mc.player.isCreative() || !valid() || pickHand!=hot && !f.cargo.inv.getItem(hot).isEmpty()) {
             f.pause("原料盒或手持状态变化，已停止挖掘 · "+location());return;
         }
-        f.cargo.inv.setSelectedSlot(hot);
+        if (!started && pickHand<0 && selectPick()) return;
+        f.cargo.inv.setSelectedSlot(pickHand>=0?pickHand:hot);
         var hit=f.aim(new Node(site,null));
         if (hit==null) {
             if (!f.error.isEmpty()) f.pause(f.error+" · "+location());
@@ -255,15 +325,20 @@ final class BoxRun {
         } finally {breaking=false;}
         if (time%5==0) f.mc.player.swing(net.minecraft.world.InteractionHand.MAIN_HAND,
                 f.mc.player.getMainHandItem().getInteractAnimation(),false);
-        if (f.level.getBlockState(site.pos()).isAir()) {
-            started=false;
-            restore();transition(Phase.PICKUP);
-        }
+        if (f.level.getBlockState(site.pos()).isAir()) mined();
+    }
+    private void mined() {
+        started=false;
+        f.cargo.inv.setSelectedSlot(oldHand);
+        // Keep the swap until the server has sent the pickup and tool wear.
+        // The dropped box may arrive in the pick's original inventory slot.
+        transition(Phase.PICKUP);
     }
     private void pickup() {
         int inv=f.cargo.pickup(kind,manifest);
         if (inv>=0) {
             f.walk.stop();returned=f.cargo.inv.getItem(inv).copy();
+            restore();
             transition(manifest.stream().allMatch(ItemStack::isEmpty)?Phase.STORE_EMPTY:Phase.RETURN);
             if (pickup!=null && pickup.unexpectedPickup()) f.pause("原料盒来源变化，归还前请核对 · "+location());
             return;

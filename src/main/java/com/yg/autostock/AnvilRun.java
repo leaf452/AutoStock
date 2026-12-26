@@ -82,7 +82,7 @@ final class AnvilRun {
         if (live(p)) return false;
         if (failed.contains(p) || !support(p)) return false;
         for (String id:List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil")) {
-            var shelf=f.wh.byItem(id);
+            var shelf=f.looseSource(id,false);
             if (shelf==null || f.wh.excluded(shelf.node()) || f.blocked.containsKey(id) ||
                     shelf.missing() || !shelf.warning().isEmpty() || shelf.quantity()<=0) continue;
             if (f.cargo.room(Catalog.stack(id))<1) continue;

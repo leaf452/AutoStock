@@ -98,7 +98,11 @@ final class ExperienceRun {
     }
     static void refresh(Task f,Node source) {
         var shelf=f.wh.shelves.get(source.p());
-        if (shelf!=null && shelf.node().equals(source) && shelf.item().equals("minecraft:experience_bottle")) {
+        if (shelf!=null && shelf.node().equals(source) && shelf.mode()==Mode.NORMAL && f.db.cfg.mixedStorage) {
+            f.wh.observe(source,Slots.supply(Slots.container(f.menu),Mode.NORMAL));
+            f.db.save();
+        } else if (shelf!=null && shelf.node().equals(source) && shelf.item().equals("minecraft:experience_bottle") &&
+                f.wh.allowed(shelf,false)) {
             var remaining=Slots.supply(Slots.container(f.menu),shelf.mode());
             if (remaining.isEmpty() || remaining.size()==1 && remaining.containsKey(shelf.item()))
                 f.wh.set(shelf.update(remaining.getOrDefault(shelf.item(),0),false));

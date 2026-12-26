@@ -5,7 +5,12 @@ import java.util.*;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.network.chat.Component;
 import static com.yg.autostock.Rules.*;
@@ -119,6 +124,25 @@ public final class Check {
         eq(limited.plan("stairs",1,Map.of(),true).issue().contains("不合成列表"),true);
         var noStation=new Planner(recipes,Set.of(),Map.of("furnace",normal(10)),Map.of(),Set.of());
         eq(noStation.plan("furnace",1,Map.of(),true).issue().contains("没有可用工作站"),true);
+        var stale=plan(Map.of("furnace",normal(99),"black",normal(1),"cobble",normal(0)),true);
+        var missing=stale.plan("furnace",1,Map.of(),true);
+        eq(missing.produced(),0);eq(stale.shortfalls(),Set.of("cobble"));
+        eq(missing.issue().contains("cobble"),true);eq(missing.issue().contains("black"),false);
+        eq(stale.plan("furnace",1,Map.of("cobble",8),true).produced(),1);
+        eq(stale.shortfalls(),Set.of());
+        var alternate=plan(supply,false);
+        eq(alternate.plan("furnace",1,Map.of(),true).produced(),1);eq(alternate.shortfalls(),Set.of());
+        var outage=plan(Map.of("stone",new Source(0,true,"断供")),false);
+        eq(outage.plan("stairs",1,Map.of(),true).produced(),0);eq(outage.shortfalls(),Set.of("stone"));
+        eq(outage.plan("stairs",1,Map.of("stone",1),true).produced(),1);eq(outage.shortfalls(),Set.of());
+        var absent=plan(Map.of(),false);
+        eq(absent.plan("stairs",1,Map.of(),true).issue().contains("未登记对应货位"),true);
+        eq(absent.shortfalls(),Set.of());
+        recipe("pair","pair",1,Tool.TABLE,"red","blue");
+        var pair=plan(Map.of("red",normal(0),"blue",normal(0)),false);
+        String both=pair.plan("pair",1,Map.of(),true).issue();
+        eq(both.contains("red") && both.contains("blue"),true);
+        eq(pair.shortfalls(),Set.of("red","blue"));
         section("finite, bulk, preference, craft");
     }
     static void priorities() {
@@ -208,6 +232,75 @@ public final class Check {
         eq(new Data(home.base).cfg.fastCraft,true);
         section("scan, pairing, overlap, disk");
     }
+    static void optionsAndRoutes() {
+        var old=Data.JSON.fromJson("{\"fastCraft\":false,\"refillMillis\":5100}",Data.Config.class);
+        old.validateOptions();
+        eq(old.fastCraft,false);eq(old.refillMillis,5100);
+        eq(old.highlightSeconds,30);eq(old.eatFromBag,true);eq(old.iceForWater,false);
+        eq(List.of(old.mixedStorage,old.servuxQuery,old.autoUpdateCheck),List.of(false,false,false));
+        var enabled=Data.JSON.fromJson(
+                "{\"mixedStorage\":true,\"servuxQuery\":true,\"autoUpdateCheck\":true}",Data.Config.class);
+        var saved=Data.JSON.fromJson(Data.JSON.toJson(enabled),Data.Config.class);
+        eq(List.of(saved.mixedStorage,saved.servuxQuery,saved.autoUpdateCheck),List.of(true,true,true));
+        eq(old.usePickaxe && old.autoPack && old.smartRoute && old.soulRoad && old.storeDrops &&
+                old.useStation && old.autoRepair && old.autoEat,true);
+        eq(List.of(old.pickaxeReserve,old.stationBoxes,old.stationWaitTicks,old.machineWaitTicks,old.pickupTicks,
+                old.eatAt,old.repairAt,old.repairTo,old.repairBatch),List.of(10,4,240,120,300,6,20,80,10));
+        old.repairAt=old.repairTo;bad(old::validateOptions);old.repairTo=100;
+        old.machineWaitTicks=19;bad(old::validateOptions);old.machineWaitTicks=20;
+        old.stationWaitTicks=12001;bad(old::validateOptions);old.stationWaitTicks=12000;
+        old.pickupTicks=0;bad(old::validateOptions);old.pickupTicks=20;
+        old.repairBatch=65;bad(old::validateOptions);old.repairBatch=64;
+        old.pickaxeReserve=0;bad(old::validateOptions);old.pickaxeReserve=1;
+        old.eatAt=20;bad(old::validateOptions);old.eatAt=19;
+        old.stationBoxes=-1;bad(old::validateOptions);old.stationBoxes=0;
+        old.refillMillis=99;bad(old::validateOptions);old.refillMillis=100;
+        old.highlightSeconds=0;bad(old::validateOptions);old.highlightSeconds=1;
+        old.validateOptions();
+        old.highlightSeconds=601;bad(old::validateOptions);old.highlightSeconds=600;
+        old.validateOptions();
+        var stops=new LinkedHashMap<String,P>();
+        var zero=new P(0,64,0);
+        eq(PickupRoute.order(stops,zero,List.of()),List.of());
+        stops.put("mid",new P(8,64,0));stops.put("west",new P(2,64,0));stops.put("east",new P(12,64,0));
+        eq(PickupRoute.order(stops,new P(15,64,0),List.of(new P(10,64,0))),List.of("east","mid","west"));
+        eq(PickupRoute.order(stops,zero,List.of()),List.of("west","mid","east"));
+        eq(PickupRoute.runs(List.of("east","mid","recipe","west"),stops,zero,List.of()),
+                List.of("mid","east","recipe","west"));
+        // Start next to the west shelf. With a west-side destination, visit
+        // the far end first instead of making two round trips from the middle.
+        stops.remove("mid");
+        eq(PickupRoute.order(stops,new P(6,64,0),List.of(zero)),List.of("east","west"));
+        stops.put("south",new P(7,64,10));
+        eq(PickupRoute.order(stops,zero,List.of(new P(14,64,0))),List.of("west","south","east"));
+        stops.clear();
+        var ascending=new ArrayList<String>();
+        for (int i=0;i<35;i++) {
+            int z=i*13%35;
+            stops.put("s"+z,new P(1,64,z));
+            ascending.add("s"+i);
+        }
+        eq(PickupRoute.order(stops,zero,List.of(new P(1,64,40))),ascending);
+        eq(PickupRoute.order(stops,new P(1,64,40),List.of(zero)),ascending.reversed());
+        stops.clear();
+        for (int i=0;i<15;i++) {
+            int x=i*7%15-7;
+            stops.put("arm"+x,new P(x,64,0));
+        }
+        for (int i=1;i<=5;i++) stops.put("stem"+i,new P(0,64,i));
+        for (var start:List.of(new P(0,64,7),new P(-9,64,0))) {
+            var route=PickupRoute.order(stops,start,List.of(new P(9,64,0)));
+            eq(new HashSet<>(route),stops.keySet());
+            long walk=0;
+            var at=start;
+            for (var id:route) {
+                var next=stops.get(id);
+                walk+=Math.abs(at.x()-next.x())+Math.abs(at.z()-next.z());at=next;
+            }
+            eq(walk+Math.abs(at.x()-9)+Math.abs(at.z()),start.x()==0?30L:28L);
+        }
+        section("automation options and pickup routes");
+    }
     static void transfer() throws Exception {
         var home=Files.createTempDirectory(Path.of("tests"),"handoff-");
         var data=new Data(home);data.folder=home.resolve("a");data.dimension="minecraft:overworld";
@@ -228,8 +321,27 @@ public final class Check {
         data.cfg.custom.put("minecraft:book",13);
         data.cfg.renamed.put("minecraft:book|秘密",5);
         data.cfg.noCraft.add("minecraft:iron_block");
+        data.cfg.smartRoute=false;data.cfg.pickaxeReserve=32;
+        data.cfg.stationBoxes=7;data.cfg.pickupTicks=110;data.cfg.autoPack=false;
+        data.cfg.autoEat=false;data.cfg.repairBatch=27;data.cfg.repairTo=90;
+        data.cfg.highlightSeconds=45;data.cfg.eatFromBag=false;data.cfg.iceForWater=true;
         var file=Transfer.export(data,true,false);
         var parsed=Transfer.read(file,data.dimension);
+        eq(parsed.settings().highlightSeconds,45);eq(parsed.settings().eatFromBag,false);eq(parsed.settings().iceForWater,true);
+        var legacyJson=Data.JSON.toJsonTree(parsed).getAsJsonObject();
+        legacyJson.addProperty("format","autostock/1");
+        var legacySettings=legacyJson.getAsJsonObject("settings");
+        for (String key:List.of("highlightSeconds","eatFromBag","iceForWater","mixedStorage","servuxQuery","autoUpdateCheck"))
+            legacySettings.remove(key);
+        var legacyFile=home.resolve("legacy.json");
+        Data.write(legacyFile,legacyJson);
+        var legacy=Transfer.read(legacyFile,data.dimension).settings();
+        eq(legacy.mixedStorage || legacy.servuxQuery || legacy.autoUpdateCheck,false);
+        eq(legacy.highlightSeconds,30);eq(legacy.eatFromBag,true);eq(legacy.iceForWater,false);
+        legacySettings.addProperty("highlightSeconds",601);
+        Data.write(legacyFile,legacyJson);
+        try {Transfer.read(legacyFile,data.dimension);throw new AssertionError("invalid imported highlight duration");}
+        catch (IllegalArgumentException ok) {eq(ok.getMessage().contains("点击高亮时长"),true);}
         eq(parsed.warehouse().station.input1,wh.station.input1);
         eq(parsed.warehouse().cases("minecraft:stone").size(),1);
         eq(parsed.settings().custom,Map.of());eq(parsed.settings().renamed,Map.of());
@@ -242,11 +354,20 @@ public final class Check {
         var local=new Data(home.resolve("local"));local.folder=home.resolve("b");
         local.dimension=data.dimension;local.world=new Data.World();local.world.depot.food.add(p);
         local.cfg.custom.put("minecraft:stone",7);local.cfg.renamed.put("minecraft:stone|本地",1);
+        parsed.settings().autoUpdateCheck=true;
         var backup=Transfer.install(local,parsed,true);
+        var persisted=new Data(local.base).cfg;
+        eq(persisted.autoUpdateCheck,false);
+        eq(persisted.highlightSeconds,45);eq(persisted.eatFromBag,false);eq(persisted.iceForWater,true);
+        eq(local.cfg.smartRoute || local.cfg.autoPack || local.cfg.autoEat,false);
+        eq(List.of(local.cfg.pickaxeReserve,local.cfg.stationBoxes,local.cfg.pickupTicks,
+                local.cfg.repairBatch,local.cfg.repairTo),List.of(32,7,110,27,90));
         eq(local.cfg.noCraft,data.cfg.noCraft);
         eq(local.cfg.renamed,Map.of("minecraft:stone|本地",1));eq(local.cfg.custom,Map.of("minecraft:stone",7));
         eq(local.world.depot.shelves,wh.shelves);
         Transfer.install(local,Transfer.read(backup,local.dimension),true);
+        eq(local.cfg.highlightSeconds,30);eq(local.cfg.eatFromBag,true);eq(local.cfg.iceForWater,false);
+        eq(local.cfg.autoPack && local.cfg.smartRoute && local.cfg.autoEat,true);
         eq(local.cfg.noCraft,Set.of());eq(local.world.depot.food,List.of(p));eq(local.world.depot.shelves,Map.of());
         parsed.warehouse().anvils.add(new P(Integer.MIN_VALUE,2,0));Data.write(file,parsed);
         try {Transfer.read(file,data.dimension);throw new AssertionError("unsafe coordinate");}
@@ -397,6 +518,32 @@ public final class Check {
         eq(cakes.produced(),3);eq(BatchSpace.gridLimit(cakes.make().getFirst()),1);
         var pearls=new Planner(Map.of(),Set.of(),Map.of("minecraft:ender_pearl",normal(300)),Map.of(),Set.of());
         eq(space(inventory(4)).largest(pearls,"minecraft:ender_pearl",300,Map.of()).produced(),48);
+        String frame="minecraft:item_frame",stick="minecraft:stick",leather="minecraft:leather";
+        var frames=new Planner(book.recipes,Set.of(Tool.TABLE),Map.of(stick,normal(14000),leather,normal(1800)),
+                Choices.effective(book,Map.of()),Set.of());
+        var pack=inventory(20);
+        var original=pack.toArray(ItemStack[]::new);
+        var before=new BatchSpace(pack,original,8);
+        eq(before.largest(frames,frame,1728,Map.of(),true).produced(),128);
+        pack.set(0,new ItemStack(Items.ITEM_FRAME,64));
+        pack.set(1,new ItemStack(Items.ITEM_FRAME,64));
+        int smaller=before.largest(frames,frame,1600,Map.of(),true).produced();
+        eq(smaller<128,true);
+        var stagedFrames=before.afterDelivery(Map.of(frame,128),Catalog::id);
+        eq(stagedFrames.largest(frames,frame,1600,Map.of(),true).produced(),128);
+        eq(pack.get(0).getCount(),64);eq(pack.get(1).getCount(),64);
+        // Only a confirmed order quantity above the private floor may be staged.
+        pack.set(1,new ItemStack(Items.COBBLESTONE,64));
+        original[1]=new ItemStack(Items.COBBLESTONE,10);
+        var mixed=before.afterDelivery(Map.of(frame,64,"minecraft:cobblestone",64),Catalog::id);
+        eq(mixed.largest(frames,frame,1600,Map.of(),true).produced(),128);
+        eq(mixed.fits(frames.plan(frame,129,Map.of(),true)),false);
+        eq(original[1].getCount(),10);eq(pack.get(1).getCount(),64);
+        original[0]=new ItemStack(Items.ITEM_FRAME,1);
+        eq(before.afterDelivery(Map.of(frame,64,"minecraft:cobblestone",64),Catalog::id)
+                .largest(frames,frame,1600,Map.of(),true).produced(),smaller);
+        eq(before.afterDelivery(Map.of("minecraft:stick",64),Catalog::id)
+                .largest(frames,frame,1600,Map.of(),true).produced(),smaller);
         section("inventory-limited craft batches");
     }
     static ItemStack shulker(List<ItemStack> items) {
@@ -449,6 +596,7 @@ public final class Check {
         eq(CollectionRun.looseSource(wh,stone,false).node(),supply.node());
         eq(wh.record(boxes,Map.of(pearl,432),true).startsWith("冲突"),true);
         eq(wh.cases(stone).size(),1);
+        eq(wh.registeredCases(stone).size(),2);
         wh.record(boxes,Map.of(stone,unit),true);
         eq(wh.cases(stone).size(),2);
         eq(new Shelf(boxes.node(),Mode.BULK,stone,0,false,"没有纯满盒",true).caseSource(),true);
@@ -472,6 +620,9 @@ public final class Check {
         eq(StationPlan.large(4*unit+1,unit,0,0),true);
         eq(StationPlan.large(5*unit,unit,unit,0),false);
         eq(StationPlan.large(4*432+1,432,0,0),true);
+        eq(StationPlan.large(1,unit,0,0,0),true);
+        eq(StationPlan.large(8*unit,unit,unit-10,10,7),false);
+        eq(StationPlan.large(8*unit+1,unit,unit-10,10,7),true);
         var bag=inventory(12);
         var cut=new Recipe("cut",slab,2,Tool.CUTTER,List.of(List.of(stone)));
         var supplies=Map.of(stone,normal(3*unit),slab,normal(10*unit));
@@ -499,6 +650,13 @@ public final class Check {
         order.transit.put(stone,unit);order.boxed=Map.of(stone,unit);
         eq(order.need(stone,Map.of()),3);eq(order.toStore(),2L*unit+3);
         order.deposit(at,0);eq(order.need(stone,Map.of()),3);
+        order.skipGoods("跳过在途成品盒",order.transit);order.transit.clear();
+        eq(order.need(stone,Map.of()),3);eq(order.toStore(),(long)unit+3);
+        eq(order.progress(stone,Map.of()).missing(),unit+3);
+        eq(order.stored,Map.of(stone,unit));eq(order.boxes.size(),1);
+        eq(order.report("测试",Map.of(),"").contains("未计入库"),true);
+        eq(limited.shortfalls(),Set.of(stone));
+        receipts.reset();eq(receipts.empty(),true);
         section("bulk cases, station feeds, output receipts");
     }
     static void fastCraft() {
@@ -529,6 +687,164 @@ public final class Check {
         eq(Workshop.matchesRefill(ing,ing,List.of(oak,oak),full),true);
         section("fast crafting, refill and tail guards");
     }
+    static void projectionAndMeals() {
+        String rock="minecraft:cobblestone",ice="minecraft:ice",water="minecraft:water_bucket";
+        var needs=Map.of(rock,184,ice,4,water,8);
+        var actual=ProjectionStock.contents(List.of(new ItemStack(Items.COBBLESTONE,27),
+                shulker(List.of(new ItemStack(Items.COBBLESTONE,64),new ItemStack(Items.ICE,5))),
+                shulker(List.of(new ItemStack(Items.COBBLESTONE,4),new ItemStack(Items.WATER_BUCKET))),
+                new ItemStack(Items.WATER_BUCKET),new ItemStack(Items.ICE,1)));
+        eq(actual,Map.of(rock,95,ice,6,water,2));
+        eq(ProjectionStock.missing(needs,actual,false),Map.of(rock,89,water,6));
+        eq(ProjectionStock.missing(needs,actual,true),Map.of(rock,89,ice,4));
+        eq(ProjectionStock.missing(needs,Map.of(),true),Map.of(rock,184,ice,12));
+        eq(ProjectionStock.missing(needs,Map.of(rock,200,water,8,ice,4),true),Map.of());
+        eq(ProjectionStock.missing(needs,Map.of(rock,200,water,12,ice,1),true),Map.of(ice,3));
+        eq(ProjectionStock.missing(needs,Map.of(rock,200,ice,12),true),Map.of());
+        var steak=new ItemStack(Items.COOKED_BEEF,6);
+        eq(Meal.nutrition(steak),8);
+        eq(Meal.nutrition(new ItemStack(Items.POISONOUS_POTATO)),0);
+        eq(Meal.nutrition(ItemStack.EMPTY),0);
+        var privateFood=new ItemStack[]{steak.copyWithCount(2),steak.copyWithCount(4),ItemStack.EMPTY};
+        var planned=new ItemStack[]{steak.copyWithCount(5),steak.copyWithCount(4),new ItemStack(Items.STONE,10)};
+        var live=List.of(steak.copyWithCount(7),ItemStack.EMPTY,new ItemStack(Items.STONE,10));
+        var protectedFood=Cargo.mealFloor(privateFood,planned,live,steak,ItemStack.EMPTY,2);
+        eq(protectedFood[0].getCount(),4);eq(Cargo.delta(protectedFood[0],live.get(0)),3);
+        eq(protectedFood[2].isEmpty(),true);
+        eq(Cargo.mealFloor(privateFood,planned,live,steak,ItemStack.EMPTY,1),null);
+        eq(Cargo.mealFloor(privateFood,planned,List.of(steak.copyWithCount(7),ItemStack.EMPTY,
+                new ItemStack(Items.STONE,9)),steak,ItemStack.EMPTY,2),null);
+        eq(Cargo.mealFloor(privateFood,planned,List.of(steak.copyWithCount(2),ItemStack.EMPTY,
+                new ItemStack(Items.STONE,10)),steak,ItemStack.EMPTY,7),null);
+        var refill=Cargo.mealFloor(privateFood,planned,List.of(steak.copyWithCount(12),ItemStack.EMPTY,
+                new ItemStack(Items.STONE,10)),steak,ItemStack.EMPTY,2);
+        eq(refill[0].getCount(),9);
+        section("projection stock, ice and meal refills");
+    }
+    static void mixedWarehouse() {
+        var start=new P(0,64,0);
+        var first=Node.pair(start,new P(1,64,0));
+        var second=new Node(new P(2,64,0),null);
+        var bulk=new Node(new P(3,64,0),null);
+        var area=new Area(Mode.NORMAL,start,second.p());
+        String cobble="minecraft:cobblestone",glass="minecraft:glass",sand="minecraft:sand";
+        var original=new Warehouse();
+        original.register(area);
+        var firstTarget=new ScanTarget(first,Mode.NORMAL);
+        var secondTarget=new ScanTarget(second,Mode.NORMAL);
+        original.record(firstTarget,Map.of(cobble,4));
+        String legacyJson=Data.JSON.toJson(original);
+        eq(legacyJson.contains("\"additional\""),false);
+        var wh=Data.JSON.fromJson(legacyJson,Warehouse.class);
+        wh.migrateScans();
+        eq(wh.scanMarks.get(area).green(),true);
+        eq(wh.normalCount(cobble,false),4);
+        eq(wh.normalCount(cobble,true),4);
+        eq(wh.normalSources(cobble).getFirst().node(),first);
+        eq(wh.record(secondTarget,Map.of(cobble,9),false,false).startsWith("冲突"),true);
+        eq(wh.record(secondTarget,Map.of(cobble,9,glass,5),false,false).startsWith("冲突"),true);
+        eq(wh.normalCount(cobble,false),4);
+        eq(wh.record(secondTarget,Map.of(cobble,9,glass,5),false,true).startsWith("成功"),true);
+        eq(wh.normalCount(cobble,true),13);
+        eq(wh.normalCount(glass,true),5);
+        eq(wh.normalCount(cobble,false),0);
+        eq(wh.normalCount(glass,false),0);
+        eq(wh.normalSources(cobble).stream().map(Shelf::node).collect(java.util.stream.Collectors.toSet()),
+                Set.of(first,second));
+        eq(wh.record(new ScanTarget(bulk,Mode.BULK),Map.of(cobble,1728,glass,1728),true,true)
+                .startsWith("冲突"),true);
+        wh.record(secondTarget,Map.of(cobble,6,sand,8),false,true);
+        eq(wh.normalSources(glass),List.of());
+        eq(wh.normalCount(sand,true),8);
+        eq(wh.normalCount(cobble,true),10);
+        wh.warn(second,"断供");
+        eq(wh.normalCount(cobble,true),4);
+        eq(wh.normalCount(sand,true),0);
+        wh.observe(second,Map.of(sand,8));
+        eq(wh.normalCount(cobble,true),4);
+        eq(wh.normalSources(cobble).stream().filter(s->s.node().equals(second)).findFirst().orElseThrow().quantity(),0);
+        eq(wh.normalCount(sand,true),8);
+        var restored=Data.JSON.fromJson(Data.JSON.toJson(wh),Warehouse.class);
+        eq(restored.normalSources(cobble).size(),2);
+        eq(restored.normalCount(sand,true),8);
+        restored.register(new Area(Mode.STORE,second.p(),second.p()));
+        eq(restored.normalSources(cobble).size(),1);
+        eq(restored.normalCount(cobble,false),4);
+        eq(restored.normalSources(sand),List.of());
+        section("mixed warehouse migration and reconfiguration");
+    }
+    static void releases() {
+        String payload="""
+                [
+                  {"tag_name":"v1.9.0","draft":true,"assets":[{"name":"AutoStock-1.9.0-MC26.3.jar"}]},
+                  {"tag_name":"v1.8.0","prerelease":true,"assets":[{"name":"AutoStock-1.8.0-MC26.3.jar"}]},
+                  {"tag_name":"v1.7.0","assets":[{"name":"AutoStock-1.7.0-MC26.2.jar"}]},
+                  {"tag_name":"v1.6.0-rc.2","assets":[{"name":"AutoStock-1.6.0-rc.2-MC26.3.jar"}]},
+                  {"tag_name":"v1.5.0","assets":[{"name":"AutoStock-1.5.0-MC26.3.zip"},{"name":"AutoStock-1.3.0-MC26.3.jar"}]},
+                  {"tag_name":"v1.4.9","assets":[{"name":"AutoStock-1.4.9-MC26.3.jar"}]},
+                  {"tag_name":"v1.4.10","body":"Mixed storage fixes","assets":[
+                    {"name":"AutoStock-1.4.10-MC26.3.jar"},{"name":"AutoStock-1.4.10-MC26.1.jar"}]}
+                ]
+                """;
+        var latest=Updates.select(payload,"1.4.2","26.3").orElseThrow();
+        eq(latest.version(),"1.4.10");
+        eq(latest.notes(),"Mixed storage fixes");
+        eq(latest.page().toString(),"https://github.com/leaf452/AutoStock/releases/tag/v1.4.10");
+        eq(latest.asset(),"AutoStock-1.4.10-MC26.3.jar");
+        eq(Updates.select(payload,"1.4.10","26.3"),Optional.empty());
+        eq(Updates.select(payload,"1.4.11","26.3"),Optional.empty());
+        eq(Updates.compare(payload,"1.4.11","26.3").message().contains("当前安装的版本更高"),true);
+        eq(Updates.compare(payload,"1.4.10","26.3").message().contains("已是最新版"),true);
+        eq(Updates.select(payload,"1.4.2","26.1.2").orElseThrow().asset(),"AutoStock-1.4.10-MC26.1.jar");
+        eq(Updates.select(payload,"1.4.2","1.21.11"),Optional.empty());
+        eq(Updates.compare(payload,"1.4.2","1.21.11").message().contains("未找到"),true);
+        bad(()->Updates.select("{}", "1.4.2", "26.3"));
+        section("compatible stable releases, offline JSON");
+    }
+    static void servuxSnapshots(RegistryAccess registries) {
+        var pos=new BlockPos(29,85,-10);
+        String type="minecraft:barrel";
+        var tag=new CompoundTag();
+        tag.putString("id",type);
+        tag.putInt("x",pos.getX());tag.putInt("y",pos.getY());tag.putInt("z",pos.getZ());
+        var stack=new ItemStack(Items.COBBLESTONE,9);
+        stack.set(DataComponents.CUSTOM_NAME,Component.literal("supply"));
+        var ops=registries.createSerializationContext(NbtOps.INSTANCE);
+        var stored=(CompoundTag)ItemStack.CODEC.encodeStart(ops,stack).result().orElseThrow();
+        stored.putByte("Slot",(byte)4);
+        var items=new ListTag();
+        items.add(stored);
+        tag.put("Items",items);
+        var snapshot=ServuxQuery.decode(tag,pos,type,27,registries);
+        eq(snapshot.size(),27);
+        eq(ItemStack.matches(snapshot.get(4),stack),true);
+        var mixedBox=shulker(List.of(stack,new ItemStack(Items.GHAST_TEAR,11)));
+        var inBox=(CompoundTag)ItemStack.CODEC.encodeStart(ops,mixedBox).result().orElseThrow();
+        inBox.putByte("Slot",(byte)9);
+        items.add(inBox);
+        eq(Slots.supply(ServuxQuery.decode(tag,pos,type,27,registries),Mode.NORMAL),
+                Map.of("minecraft:cobblestone",18,"minecraft:ghast_tear",11));
+        items.removeLast();
+        eq(snapshot.stream().filter(ItemStack::isEmpty).count(),26L);
+        eq(ServuxQuery.decode(tag,pos.offset(1,0,0),type,27,registries),null);
+        eq(ServuxQuery.decode(tag,pos,"minecraft:chest",27,registries),null);
+        eq(ServuxQuery.decode(tag,pos,type,4,registries),null);
+        items.add(stored.copy());
+        eq(ServuxQuery.decode(tag,pos,type,27,registries),null);
+        items.removeLast();
+        stored.remove("id");
+        eq(ServuxQuery.decode(tag,pos,type,27,registries),null);
+        items.clear();
+        eq(ServuxQuery.decode(tag,pos,type,27,registries).stream().allMatch(ItemStack::isEmpty),true);
+        tag.putString("LootTable","minecraft:chests/simple_dungeon");
+        eq(ServuxQuery.decode(tag,pos,type,27,registries),null);
+        tag.remove("LootTable");
+        tag.remove("Items");
+        eq(ServuxQuery.decode(tag,pos,type,27,registries),null);
+        eq(new ServuxQuery(null,null).available(),false);
+        eq(new ServuxQuery(null,null).offer(new Node(P.of(pos),null)),false);
+        section("Servux snapshots and unavailable fallback");
+    }
     static void vanilla() throws Exception {
         SharedConstants.tryDetectVersion();Bootstrap.bootStrap();
         var files=net.minecraft.world.level.storage.LevelStorageSource.createDefault(Path.of("tests","scratch"))
@@ -540,7 +856,10 @@ public final class Check {
         init.setAccessible(true);
         init.invoke(server);
         try {
+        mixedWarehouse();
+        servuxSnapshots(server.overworld().registryAccess());
         bulkAndStation();
+        projectionAndMeals();
         fastCraft();
         var base=new ItemStack(Items.COBBLESTONE,12);
         var live=base.copyWithCount(18);
@@ -697,7 +1016,7 @@ public final class Check {
         if (args.length==1 && args[0].equals("ledger")) {ledger();return;}
         if (args.length==1 && args[0].equals("planner")) {planner();return;}
         try {
-            rules();planner();priorities();warehouse();roads();transfer();inventoryProjection();splits();ledger();vanilla();section("ALL");
+            rules();planner();priorities();warehouse();roads();optionsAndRoutes();releases();transfer();inventoryProjection();splits();ledger();vanilla();section("ALL");
         } catch (Throwable failure) {
             failure.printStackTrace();System.exit(1);
         }

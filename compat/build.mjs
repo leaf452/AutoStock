@@ -28,7 +28,9 @@ const api=mods.find(p=>p.includes('fabric-api-'));
 run('jar',['xf',api,'META-INF/jars']);
 const inner=files(dir+'/META-INF/jars',/^fabric-(api-base|key-(mapping|binding)-api-v1|lifecycle-events-v1|screen-api-v1)-[\d.]+.*\.jar$/);
 if(inner.length!==4)throw Error('Missing Fabric modules '+inner);
-const dependencies=mods.filter(p=>p!==api).concat(inner);
+const networking=files(dir+'/META-INF/jars',/^fabric-networking-api-v1-[\d.]+.*\.jar$/);
+if(networking.length!==1)throw Error('Missing Fabric networking module');
+const dependencies=mods.filter(p=>p!==api).concat(inner,networking);
 const cache=(process.env.GRADLE_USER_HOME||process.env.USERPROFILE+'/.gradle')+'/caches/modules-2/files-2.1/';
 const toolJars=()=>[...files(cache+'net.fabricmc/tiny-remapper/0.15.0',/tiny-remapper-0\.15\.0\.jar$/),
   ...files(cache+'net.fabricmc/mapping-io/0.8.0',/mapping-io-0\.8\.0\.jar$/),...libs.filter(p=>p.includes('/org/ow2/asm/'))].join(';');
@@ -44,20 +46,23 @@ if(old){
   if(Object.keys(hooks).length!==10 || Object.values(hooks).some(v=>!v.startsWith('method_')))throw Error('Incomplete mixin names');
   if(!fs.existsSync(dir+'/named.jar'))remap('client.jar','named.jar','official','named');
   game=dir+'/named.jar';
-  if(!fs.existsSync(dir+'/deps-named.jar')){
+  const namedDeps='deps-with-networking-named.jar';
+  if(!fs.existsSync(dir+'/'+namedDeps)){
     const extract=dir+'/deps';
     fs.mkdirSync(extract,{recursive:true});
     for(let jar of dependencies)run('jar',['xf',jar,'com','net','baritone','fi'],extract);
     run('jar',['cf','deps.jar','-C',extract,'.']);
-    remap('deps.jar','deps-named.jar','intermediary','named');
+    remap('deps.jar',namedDeps,'intermediary','named');
   }
-  deps=[dir+'/deps-named.jar'];
+  deps=[dir+'/'+namedDeps];
 }
 const meta=JSON.parse(read('src/main/resources/fabric.mod.json'));
 const build=dir+'/out/'+Date.now();
 const checkOnly=process.argv.includes('--check-only');
 const temp=build+'/java',classes=checkOnly?JSON.parse(read(dir+'/main.args').split(/\r?\n/)[8]):build+'/classes';
-const cp=[game,...deps,...libs];
+const annotations=path.resolve('build/targets/annotations-26.0.2.jar');
+if(!fs.existsSync(annotations))throw Error('Run node compat/prepare.mjs to prepare the compile dependencies');
+const cp=[game,...deps,...libs,annotations];
 const compile=(src,out,name,extra=[])=>{
   for (const p of files(src,/\.java$/)) {
     const relative=path.relative(src,p);

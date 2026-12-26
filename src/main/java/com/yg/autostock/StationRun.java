@@ -49,6 +49,15 @@ final class StationRun {
         phase=next;f.stage=Stage.STATION;since=-1;opened="";
     }
     void resume() {since=-1;}
+    void skipParcel(int inv) {
+        result.carried.remove(inv);
+        f.cargo.sealed.clear(inv);
+    }
+    void skip() {
+        f.order.skipped.add("合成站中断，现场物品请人工核对"+location());
+        if (plan!=null) f.order.issues.put(plan.item,"已跳过本次合成站作业");
+        phase=null;plan=null;lanes.clear();draw.clear();result.reset();
+    }
     void interrupted() {
         // A replacement plan cannot forget what is already in a hopper.
         if (f.menu!=null) f.close();else f.resetAccess();
@@ -79,7 +88,7 @@ final class StationRun {
     }
     private boolean timedOut(String why) {
         if (since<0) since=f.tick;
-        if (f.tick-since<Math.max(240,f.refillMillis/50)) return false;
+        if (f.tick-since<f.db.cfg.stationWaitTicks) return false;
         if (f.menu!=null) f.close();
         else if (!f.betweenMenus()) return false;
         f.pause(why+"，请检查机器后继续");return true;
@@ -101,17 +110,23 @@ final class StationRun {
     private void schedule() {
         f.status="计算合成站用料 · "+Catalog.label(plan.item)+" × "+plan.produced;
         if (plan.next()) return;
+        if (!plan.issue.isEmpty() && inspect(plan.shortfalls())) return;
         if (plan.batches.isEmpty()) {
             f.order.issues.put(plan.item,plan.issue.isEmpty()?"合成站原料不足":plan.issue);
             finish();return;
         }
-        var feeds=StationPlan.feeds(plan.materials,f.wh);
+        var feeds=StationPlan.feeds(plan.materials,id->!f.caseSources(id).isEmpty());
         for (var entry:plan.materials.entrySet()) {
             var id=entry.getKey();
             int rest=entry.getValue()-feeds.getOrDefault(id,0)*Freight.unit(id);
-            if (rest>0 && CollectionRun.looseSource(f.wh,id,false)==null) {
-                f.order.issues.put(plan.item,"缺少散料货位 · "+Catalog.label(id)+" × "+rest);
-                finish();return;
+            if (rest>0) {
+                int verified=f.verified(id);
+                if (verified<rest && inspect(List.of(id))) return;
+                if (verified<rest || f.blocked.containsKey(id)) {
+                    f.order.issues.put(plan.item,Catalog.label(id)+" · 需散料 "+rest+" 个 · "+
+                            f.blocked.getOrDefault(id,"已核实 "+verified+" 个，库存不足"));
+                    finish();return;
+                }
             }
         }
         feeds.forEach((id,n)->lanes.put(id,new Lane(lanes.size()+1,site,n)));
@@ -119,6 +134,13 @@ final class StationRun {
                 " · 需料 "+Order.describe(plan.materials)+" · 投盒数 "+Order.describe(feeds));
         change(Phase.INSPECT);
         supply();
+    }
+    // No lane or output has been reserved yet. Rebuild the dry run from
+    // observed quantities before committing anything to a hopper.
+    private boolean inspect(Collection<String> ids) {
+        if (!f.recheck(plan.item,ids)) return false;
+        phase=null;plan=null;
+        return true;
     }
     // Top up before a batch crosses the last case in a lane.
     private boolean supply() {

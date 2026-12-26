@@ -30,6 +30,18 @@ final class Shipping {
                 (pressed?" · 已触发":""))+(store==null?"":" · 入库 "+store.p());
     }
     boolean loaded() {return !f.order.boxed.isEmpty();}
+    void skipStorage() {
+        store=null;storeSlot=-1;deposited=ItemStack.EMPTY;
+        full.clear();searched.clear();
+    }
+    void skipBox() {
+        if (loaded()) f.order.skipGoods("成品盒"+(location().isBlank()?"":" "+location()),f.order.boxed);
+        f.order.boxed=Map.of();
+        skipStorage();
+        machine=null;kind=ItemStack.EMPTY;manifest=List.of();pickup=null;
+        delivery=Delivery.MANUAL;pressed=nextBox=verifyLoad=false;
+        wait=0;emptyBoxSince=-1;skipped.clear();
+    }
     void acceptCase(int inv) {
         ItemStack box=ownedBox(inv);
         if (Slots.fullCase(box).isEmpty()) throw new IllegalStateException("货箱领取的盒子已变化");
@@ -146,13 +158,13 @@ final class Shipping {
         f.status=(verifyLoad?"复核装盒 · ":"混装 · ")+p;
         if (station && manifest.isEmpty()) {
             if (emptyBoxSince<0) emptyBoxSince=f.tick;
-            if (f.tick-emptyBoxSince>=200 && f.betweenMenus()) {
+            if (f.tick-emptyBoxSince>=f.db.cfg.stationWaitTicks && f.betweenMenus()) {
                 unavailable("合成站 3 号位未补空盒");return;
             }
         }
         if ((nextBox || (station && manifest.isEmpty())) && f.level.hasChunkAt(p.pos()) &&
                 !(f.level.getBlockState(p.pos()).getBlock() instanceof ShulkerBoxBlock)) {
-            if (!station && ++wait>120) f.pause("手动打包机未补空盒 · "+p+"，不会重复触发");
+            if (!station && ++wait>f.db.cfg.machineWaitTicks) f.pause("手动打包机未补空盒 · "+p+"，不会重复触发");
             return;
         }
         var access=f.open(new Node(p,null),Mode.MACHINE);
@@ -264,7 +276,7 @@ final class Shipping {
             return;
         }
         pickup.follow("成品盒");
-        if (!f.paused && ++wait>300) f.pause("尚未确认捡盒 · "+machine.box()+"，请检查出盒位置，继续时不会再次触发");
+        if (!f.paused && ++wait>f.db.cfg.pickupTicks) f.pause("尚未确认捡盒 · "+machine.box()+"，请检查出盒位置，继续时不会再次触发");
     }
     private boolean findStorage() {
         if (store!=null) return true;

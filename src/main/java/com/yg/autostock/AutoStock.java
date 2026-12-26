@@ -4,6 +4,7 @@ import java.util.*;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.screen.v1.*;
 import net.minecraft.client.*;
@@ -27,10 +28,12 @@ public final class AutoStock implements ClientModInitializer {
     private static P first;
     private record StationPick(StationPage page, StationPage.Point point) {}
     private static StationPick stationPick;
+    private static ProjectionPage stockPick;
     private static boolean heldLeft, heldRight;
     private static String configError="";
     static Catalog.Book book;
     static Rules.Ticket lastTicket;
+    static Preview.Comparison lastComparison;
     static String lastSource="";
     static String result="";
 
@@ -41,6 +44,14 @@ public final class AutoStock implements ClientModInitializer {
         var cat=KeyMapping.Category.register(Identifier.parse("autostock:main"));
         home=key("open",cat);
         ClientTickEvents.END_CLIENT_TICK.register(AutoStock::tick);
+        ClientLifecycleEvents.CLIENT_STARTED.register(mc->{
+            try {
+                if (db==null) db=Data.open();
+                if (db.cfg.autoUpdateCheck) Updates.checkAtStartup(mc);
+            } catch (RuntimeException ex) {
+                LOG.warn("无法读取启动时更新检查设置",ex);
+            }
+        });
         ScreenEvents.AFTER_INIT.register((mc, screen, w, h)->{
             if (!(screen instanceof AbstractContainerScreen<?>)) return;
             ScreenKeyboardEvents.allowKeyPress(screen).register((s,k)->{
@@ -85,10 +96,11 @@ public final class AutoStock implements ClientModInitializer {
     static void start(Task next) {
         if (active()) throw new IllegalStateException("请先完成当前任务");
         next.walk.beginTask();
-        task=next; mode=null; first=null; stationPick=null;
+        task=next; mode=null; first=null; stationPick=null;stockPick=null;
         Minecraft.getInstance().gui.setScreen(null);
         if (next instanceof Fulfill f)
             say("已开始备货 · "+f.order.ticket.lines().size()+" 种，目标 "+f.order.ticket.count()+" 件");
+        else if (next instanceof ProjectionStock) say("开始盘点选区 · 请松开潜行键");
         else say("开始扫描 · 正在核对货位");
     }
     static void toggle() {
@@ -105,7 +117,7 @@ public final class AutoStock implements ClientModInitializer {
     static void register(Mode type) {
         if (active()) throw new IllegalStateException("任务期间不能更改登记");
         Minecraft.getInstance().gui.setScreen(null);
-        mode=type; first=null; stationPick=null;
+        mode=type; first=null; stationPick=null;stockPick=null;
         say(mode.text+" · "+(mode.point() ? "瞄准后右键登记" :
                 mode==Mode.MACHINE ? "潜行＋使用选潜影盒，潜行＋攻击选音符盒" :
                         "潜行＋使用选第一角，潜行＋攻击选第二角"));
@@ -114,16 +126,29 @@ public final class AutoStock implements ClientModInitializer {
         if (active() || !page.current()) throw new IllegalArgumentException("现在无法更改合成站登记");
         var mc=Minecraft.getInstance();
         mc.gui.setScreen(null);
-        mode=null;first=null;
+        mode=null;first=null;stockPick=null;
         heldRight=mc.options.keyUse.isDown();
         stationPick=new StationPick(page,point);
         say(point.label+" · "+point.instruction()+" · 打开首页可取消");
     }
-    static void cancelRegistration() {mode=null;first=null;stationPick=null;say("已取消登记");}
-    static boolean registering() {return mode!=null || stationPick!=null;}
+    static void selectStock(ProjectionPage projection) {
+        if (active()) throw new IllegalStateException("请先完成当前任务");
+        var mc=Minecraft.getInstance();
+        if (!boundTo(mc.level) || mc.player==null) throw new IllegalStateException("请进入世界后选择范围");
+        mc.gui.setScreen(null);
+        mode=null;stationPick=null;first=null;stockPick=projection;
+        heldLeft=mc.options.keyAttack.isDown();heldRight=mc.options.keyUse.isDown();
+        say("选区查缺 · 潜行＋右键选第一角，潜行＋左键选对角。打开首页可取消");
+    }
+    static boolean selectingStock() {return stockPick!=null;}
+    static void cancelRegistration() {
+        say(stockPick!=null?"已取消选区查缺":"已取消登记");
+        mode=null;first=null;stationPick=null;stockPick=null;
+    }
+    static boolean registering() {return mode!=null || stationPick!=null || stockPick!=null;}
     static boolean boundTo(ClientLevel level) {return level==world && configError.isEmpty();}
     static void openStation(Page dashboard) {
-        mode=null;first=null;stationPick=null;
+        mode=null;first=null;stationPick=null;stockPick=null;
         dashboard.show(new StationPage(dashboard));
     }
     private static P looking(Minecraft mc) {
@@ -155,7 +180,7 @@ public final class AutoStock implements ClientModInitializer {
         commit(mode.text+" "+p);
     }
     public static boolean blockAttack() {
-        return heldLeft || (mode!=null && !mode.point() && Minecraft.getInstance().options.keyShift.isDown());
+        return heldLeft || ((stockPick!=null || mode!=null && !mode.point()) && Minecraft.getInstance().options.keyShift.isDown());
     }
     public static boolean recoveringBox() {
         return task instanceof Fulfill f && f.fetch.box!=null && f.fetch.box.mining();
@@ -189,7 +214,7 @@ public final class AutoStock implements ClientModInitializer {
             try {station(mc);} catch(Exception ex) {say(ex.getMessage());}
             return true;
         }
-        if (mode==null || mode.point() || mc.player==null || mc.level!=world ||
+        if ((stockPick==null && (mode==null || mode.point())) || mc.player==null || mc.level!=world ||
                 !(mc.options.keyShift.isDown() || mc.player.isShiftKeyDown())) return false;
         if (left) heldLeft=true; else heldRight=true;
         try {
@@ -203,6 +228,11 @@ public final class AutoStock implements ClientModInitializer {
                 say("已选 "+p+" · 潜行＋攻击选"+(mode==Mode.MACHINE?"配对音符盒":"第二角"));
             } else {
                 if (first==null) throw new IllegalArgumentException("请先用潜行＋使用选第一点");
+                if (stockPick!=null) {
+                    stockPick.selected.checkFile();
+                    start(new ProjectionStock(mc,db,stockPick,new Area(Mode.NORMAL,first,p)));
+                    return true;
+                }
                 if (mode==Mode.MACHINE) {
                     if (block!=Blocks.NOTE_BLOCK) throw new IllegalArgumentException("请选配对音符盒");
                     db.world.depot.register(new Machine(first,p));
@@ -215,8 +245,8 @@ public final class AutoStock implements ClientModInitializer {
 
     static void bind(Minecraft mc) {
         if (active()) task.stopWorld();
-        task=null;mode=null;first=null;stationPick=null;world=mc.level;Stockroom.clear();
-        heldLeft=false;heldRight=false;book=null;Slots.synced=null;lastTicket=null;result="";lastSource="";
+        task=null;mode=null;first=null;stationPick=null;stockPick=null;world=mc.level;Stockroom.clear();
+        heldLeft=false;heldRight=false;book=null;Slots.synced=null;lastTicket=null;lastComparison=null;result="";lastSource="";
         Catalog.items.clear();
         if (world!=null && mc.player!=null) {
             try {
@@ -231,6 +261,7 @@ public final class AutoStock implements ClientModInitializer {
         try {
             if (mc.level!=world && (mc.level==null || mc.player!=null)) bind(mc);
             if (mc.level==null || mc.player==null || mc.gameMode==null) return;
+            Updates.notifyInGame();
             Stockroom.draw(mc);
             if (!mc.options.keyAttack.isDown()) heldLeft=false;
             if (!mc.options.keyUse.isDown()) heldRight=false;

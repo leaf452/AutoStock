@@ -6,7 +6,7 @@ import org.spongepowered.asm.mixin.*;
 import org.spongepowered.asm.mixin.injection.*;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Keep our reserved hand empty for this one borrowed box. No Tweakeroo dependency. */
+/** Keep AutoStock's chosen tool or empty hand for this one borrowed box. */
 @Pseudo
 @Mixin(targets="fi.dy.masa.tweakeroo.util.InventoryUtils",remap=false)
 abstract class ToolSwitchMixin {

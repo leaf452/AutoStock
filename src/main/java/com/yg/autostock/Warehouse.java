@@ -49,9 +49,30 @@ final class Warehouse {
         }
         double dist(Vec3 v) { return Math.min(p.dist(v),other==null? Double.MAX_VALUE:other.dist(v)); }
     }
-    record Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning, boolean cases) {
+    // One physical container per coordinate. Old single-item records have no additional entries.
+    record Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning, boolean cases,
+                 Map<String,Integer> additional) {
         Shelf {
+            additional=additional==null || additional.isEmpty()?null:
+                    Collections.unmodifiableMap(new LinkedHashMap<>(additional));
             if (cases && mode==Mode.BULK && "没有纯满盒".equals(warning)) warning="";
+        }
+        Shelf(Node node,Mode mode,String item,int quantity,boolean missing,String warning,boolean cases) {
+            this(node,mode,item,quantity,missing,warning,cases,null);
+        }
+        static Shelf normal(Node node,Map<String,Integer> counts,String warning) {
+            var rest=new LinkedHashMap<>(counts);
+            var first=rest.pollFirstEntry();
+            return new Shelf(node,Mode.NORMAL,first.getKey(),first.getValue(),false,warning,false,rest);
+        }
+        Map<String,Integer> goods() {
+            var all=new LinkedHashMap<String,Integer>();
+            all.put(item,quantity);
+            if (additional!=null) all.putAll(additional);
+            return all;
+        }
+        boolean hasStock() {
+            return quantity>0 || additional!=null && additional.values().stream().anyMatch(n->n>0);
         }
         boolean caseSource() {
             return cases && mode==Mode.BULK && !item.isBlank() && !missing && warning.isBlank();
@@ -59,9 +80,9 @@ final class Warehouse {
         Shelf(Node node, Mode mode, String item, int quantity, boolean missing, String warning) {
             this(node,mode,item,quantity,missing,warning,false);
         }
-        Shelf update(int n, boolean absent) { return new Shelf(node,mode,item,n,absent,"",cases); }
-        Shelf warn(String s) { return new Shelf(node,mode,item,quantity,missing,s,cases); }
-        String status() { return missing ? "缺失 · 请重扫" : !warning.isEmpty() ? warning :
+        Shelf update(int n, boolean absent) { return new Shelf(node,mode,item,n,absent,"",cases,additional); }
+        Shelf warn(String s) { return new Shelf(node,mode,item,quantity,missing,s,cases,additional); }
+        String status() { return missing ? "缺失 · 下单时复查" : !warning.isEmpty() ? warning :
                 mode==Mode.BULK ? "可供货" : "× "+quantity; }
     }
     record ScanTarget(Node node, Mode mode) {}
@@ -159,7 +180,15 @@ final class Warehouse {
                 anvils.stream().anyMatch(n::has) ||
                 areas.stream().anyMatch(a->a.mode==Mode.STORE && n.in(a));
     }
+    boolean ordinary(Node n) {
+        return supplyArea(n,Mode.NORMAL);
+    }
+    boolean supplyArea(Node n,Mode mode) {
+        return mode.supply() && !excluded(n) && areas.stream().anyMatch(a->a.mode==mode && n.in(a)) &&
+                areas.stream().noneMatch(a->a.mode.supply() && a.mode!=mode && n.in(a));
+    }
     void prune() {
+        looseIndex=null;
         scanMarks.keySet().retainAll(areas);
         shelves.values().removeIf(s->s.item.isBlank() || excluded(s.node) ||
             areas.stream().noneMatch(a->s.mode==a.mode && s.node.in(a)));
@@ -167,17 +196,71 @@ final class Warehouse {
         retry.removeIf(t->excluded(t.node) || areas.stream().noneMatch(a->t.mode==a.mode && t.node.in(a)));
     }
     java.util.stream.Stream<Shelf> stocked() {
-        return shelves.values().stream().filter(s->!s.item.isBlank() && (s.quantity>0 || s.caseSource()) && !s.missing &&
+        return shelves.values().stream().filter(s->!s.item.isBlank() && (s.hasStock() || s.caseSource()) && !s.missing &&
                 !station.contains(s.node));
     }
-    Shelf byItem(String item) {
-        for (Shelf s : shelves.values()) if (!s.cases && s.item.equals(item) && !station.contains(s.node)) return s;
+    // Project each physical shelf into per-material candidates. Never serialize this derived index.
+    private transient Map<String,List<Shelf>> looseIndex;
+    Map<String,List<Shelf>> sources() {
+        if (looseIndex==null) {
+            looseIndex=new LinkedHashMap<>();
+            for (Shelf s:shelves.values()) {
+                if (s.cases || excluded(s.node)) continue;
+                looseIndex.computeIfAbsent(s.item,k->new ArrayList<>()).add(s);
+                if (s.additional!=null) s.additional.forEach((id,n)->
+                        looseIndex.computeIfAbsent(id,k->new ArrayList<>()).add(
+                                new Shelf(s.node,s.mode,id,n,s.missing,s.warning,false)));
+            }
+        }
+        return looseIndex;
+    }
+    List<Shelf> candidates(String id) {return sources().getOrDefault(id,List.of());}
+    List<Shelf> normalSources(String id) {
+        return candidates(id).stream().filter(s->s.mode==Mode.NORMAL).toList();
+    }
+    boolean allowed(Shelf s,boolean mixed) {
+        if (mixed || s.mode!=Mode.NORMAL) return true;
+        var physical=shelves.get(s.node.p);
+        return physical!=null && physical.additional==null && candidates(s.item).size()==1;
+    }
+    int normalCount(String id,boolean mixed) {
+        return (int)Math.min(Integer.MAX_VALUE,normalSources(id).stream()
+                .filter(s->allowed(s,mixed) && !s.missing && s.warning.isBlank()).mapToLong(Shelf::quantity).sum());
+    }
+    Shelf bulkSource(String id) {
+        for (Shelf s:candidates(id)) if (s.mode==Mode.BULK) return s;
         return null;
+    }
+    Shelf byItem(String item) {
+        var bulk=bulkSource(item);
+        return bulk!=null?bulk:candidates(item).stream().findFirst().orElse(null);
     }
     List<Shelf> cases(String item) {
         return shelves.values().stream().filter(s->s.caseSource() && s.item.equals(item) && !excluded(s.node)).toList();
     }
-    void set(Shelf s) { shelves.put(s.node.p,s); }
+    List<Shelf> registeredCases(String item) {
+        return shelves.values().stream().filter(s->s.cases && s.mode==Mode.BULK &&
+                s.item.equals(item) && !excluded(s.node)).toList();
+    }
+    void set(Shelf s) { shelves.put(s.node.p,s);looseIndex=null; }
+    void remove(P p) {shelves.remove(p);looseIndex=null;}
+    void forget(Node node,String id) {
+        var old=shelves.get(node.p);
+        if (old==null || !old.node.equals(node)) return;
+        var goods=old.goods();
+        if (goods.remove(id)==null) return;
+        if (goods.isEmpty()) remove(node.p);
+        else set(Shelf.normal(node,goods,old.warning));
+    }
+    // A withdrawal is an observation, not a rescan. Keep emptied bindings for the next order.
+    void observe(Node node,Map<String,Integer> counts) {
+        Shelf old=shelves.get(node.p);
+        if (old==null || old.mode!=Mode.NORMAL || !old.node.equals(node)) return;
+        var goods=old.goods();
+        goods.replaceAll((id,n)->0);
+        goods.putAll(counts);
+        set(Shelf.normal(node,goods,""));
+    }
     void warn(Node n, String why) {
         var old=shelves.get(n.p);
         if (old!=null) set(old.warn(why));
@@ -186,12 +269,26 @@ final class Warehouse {
         return record(target,counts,false);
     }
     String record(ScanTarget target, Map<String,Integer> counts, boolean cases) {
+        return record(target,counts,cases,false);
+    }
+    String record(ScanTarget target, Map<String,Integer> counts, boolean cases,boolean mixed) {
         Node n=target.node;
         Mode kind=target.mode;
         if (excluded(n)) return "已排除 · 非供货容器";
         Shelf old=shelves.get(n.p);
-        if (counts.size()>1) {warn(n,"混放多种物品");return "冲突 · 混放多种物品";}
         if (old!=null && old.mode!=kind) {warn(n,"货区类型冲突");return "冲突 · 货区类型不同";}
+        if (kind==Mode.NORMAL && mixed) {
+            // A newly joined chest replaces both previous single-chest bindings.
+            if (n.other!=null) {
+                var peer=shelves.get(n.other);
+                if (peer!=null && peer.mode==Mode.NORMAL) remove(n.other);
+            }
+            if (counts.isEmpty()) {remove(n.p);return "空箱";}
+            set(Shelf.normal(n,counts,""));
+            if (counts.size()==1) return "成功 · "+counts.keySet().iterator().next()+" × "+counts.values().iterator().next();
+            return "成功 · 混放 "+counts.size()+" 种 · "+Order.describe(counts);
+        }
+        if (counts.size()>1) {warn(n,"混放多种物品");return "冲突 · 混放多种物品";}
         if (old!=null && old.cases!=cases) {
             set(old.update(0,false).warn("大宗容器类型变化"));
             return "冲突 · 大宗容器类型变化";
@@ -199,16 +296,16 @@ final class Warehouse {
         if (counts.isEmpty()) {
             if (old!=null && !old.item.isBlank() && kind==Mode.BULK)
                 set(new Shelf(n,kind,old.item,0,false,cases?old.warning:"空盒 · 待复扫",cases));
-            else shelves.remove(n.p);
+            else remove(n.p);
             return "空箱";
         }
         String id=counts.keySet().iterator().next();
         if (old!=null && !old.item.isEmpty() && !old.item.equals(id) && (old.quantity>0 || old.mode==Mode.BULK)) {
             warn(n,"物品发生变化"); return "冲突 · 原绑定 "+old.item+"，现为 "+id;
         }
-        Shelf other=cases?null:byItem(id);
+        Shelf other=cases?null:mixed && kind==Mode.BULK?bulkSource(id):byItem(id);
         if (other!=null && !other.node.p.equals(n.p)) {
-            if (other.mode==Mode.NORMAL && other.quantity==0) shelves.remove(other.node.p);
+            if (other.mode==Mode.NORMAL && other.quantity==0 && shelves.get(other.node.p).additional==null) remove(other.node.p);
             else return "冲突 · "+id+" 已登记在 "+other.node.p;
         }
         set(new Shelf(n,kind,id,counts.get(id),false,"",cases));

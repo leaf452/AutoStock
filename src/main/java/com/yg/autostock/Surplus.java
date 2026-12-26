@@ -46,6 +46,23 @@ final class Surplus {
         return true;
     }
     void cancelReuse() {materials.clear();}
+    void skip() {
+        boolean retrieving=f.stage==Stage.RETRIEVE;
+        // Only forget the location that could not be verified. Other temporary
+        // slots still contain this order's goods and must remain reserved.
+        if (target!=null && (retrieving || verify || !changed.isEmpty())) {
+            var unavailable=new LinkedHashMap<String,Integer>();
+            parked.entrySet().removeIf(e->{
+                if (!e.getKey().node.equals(target)) return false;
+                var stack=e.getValue();
+                Rules.add(unavailable,f.cargo.key(stack),stack.getCount());
+                return true;
+            });
+            unavailable.forEach((id,n)->Rules.add(f.order.staged,id,-n));
+            if (!unavailable.isEmpty()) f.order.skipGoods("暂存位置 "+target.p(),unavailable);
+        }
+        target=null;changed.clear();materials.clear();verify=draining=false;resume();
+    }
     void stash() {
         resume();
         f.stage=Stage.STASH;
@@ -121,9 +138,9 @@ final class Surplus {
         f.close();
         verify=!changed.isEmpty();
         if (!verify) {
+            if (!depositing) {f.pause("请留出取回余料和捡盒的空位");return;}
             target=null;
-            if (!depositing) f.pause("请留出取回余料和捡盒的空位");
-            else if (f.unreserved().isEmpty()) f.stage=Stage.PLAN;
+            if (f.unreserved().isEmpty()) f.stage=Stage.PLAN;
         }
     }
     private boolean put() {

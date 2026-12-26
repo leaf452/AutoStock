@@ -44,6 +44,13 @@ final class Planner {
     private int budget;
     private String issue;
     private int causeDepth;
+    // Only failed supply paths need a second look. A successful alternative
+    // discards the shortfalls of the choices it replaced.
+    private final List<String> shortfalls=new ArrayList<>();
+    Set<String> shortfalls() {return new LinkedHashSet<>(shortfalls);}
+    private void restore(int mark) {
+        if (mark<shortfalls.size()) shortfalls.subList(mark,shortfalls.size()).clear();
+    }
     private static final class State {
         Map<String,Integer> bag, take;
         List<Make> make;
@@ -87,6 +94,7 @@ final class Planner {
     }
     Batch plan(String id, int need, Map<String,Integer> loose,boolean craftTarget) {
         excludedSource=craftTarget?id:null;
+        shortfalls.clear();
         issue=""; causeDepth=-1; budget=25000;
         State s = new State(loose);
         int n = pull(s, id, need, new LinkedHashSet<>(),Set.of());
@@ -121,12 +129,14 @@ final class Planner {
         int result = Math.min(need, s.bag.getOrDefault(id,0));
         add(s.bag, id, -result);
         if (result == need) return result;
+        int mark=shortfalls.size();
         Source src = source(id);
         if (src != null) {
             int count = Math.min(need-result, remaining(id,s));
             add(s.take, id, count);
             result += count;
             if (result == need) return result;
+            shortfalls.add(id);
             if (src.bulk) {
                 fail(chain.size(), id + " · " + (src.blocked.isEmpty() ? "大宗供货不足" : src.blocked));
                 return result;
@@ -167,7 +177,7 @@ final class Planner {
             }
             if (available.isEmpty()) {
                 String why = src != null && !src.blocked.isEmpty() ? src.blocked :
-                        list.isEmpty() ? "库存不足且无可用合成配方" :
+                        list.isEmpty() ? (src==null && !id.equals(excludedSource)?"未登记对应货位，且无可用合成配方":"库存不足且无可用合成配方") :
                         list.stream().noneMatch(r -> stations.contains(r.tool)) ? "没有可用工作站" :
                         "配方不可用或不符合选材规则";
                 fail(chain.size(), id+" · "+why);
@@ -180,14 +190,16 @@ final class Planner {
                         .thenComparingInt(c -> score(s,c)));
                 int beforeDepth=causeDepth;
                 String before=issue;
+                int choices=shortfalls.size();
                 for (Candidate candidate : available) {
                     var r=candidate.recipe;
                     if (--budget < 0) break;
-                    if (attempt(s, candidate, pref, chain,excluded)) {
+                    if (attempt(s, candidate, pref, chain,excluded,chain.size()==1 && available.size()==1)) {
                         int use = Math.min(need-result, r.yield);
                         result += use;
                         add(s.bag, id, r.yield-use);
                         success = true;
+                        restore(choices);
                         issue=before; causeDepth=beforeDepth;
                         break;
                     }
@@ -197,7 +209,10 @@ final class Planner {
             if (budget <= 0 && result < need) issue=id+" · 配方组合过多，请指定优先材料";
             if (result < need && issue.isEmpty()) fail(chain.size(),id+" · 材料不足");
             return result;
-        } finally { chain.remove(id); }
+        } finally {
+            if (result==need) restore(mark);
+            chain.remove(id);
+        }
     }
     private Candidate rank(Recipe recipe,Preference pref,List<String> enabled) {
         String route=recipe.route();
@@ -223,7 +238,8 @@ final class Planner {
             if (!opts.isEmpty() && opts.stream().noneMatch(k -> s.bag.containsKey(k) || remaining(k,s)>0)) missing++;
         return missing;
     }
-    private boolean attempt(State s, Candidate candidate, Preference pref, Set<String> chain,Set<String> protectedItems) {
+    private boolean attempt(State s, Candidate candidate, Preference pref, Set<String> chain,Set<String> protectedItems,
+                            boolean diagnose) {
         Recipe r=candidate.recipe;
         State a = s.copy();
         List<String> slots = new ArrayList<>(Collections.nCopies(r.slots.size(),""));
@@ -245,6 +261,7 @@ final class Planner {
         // the same item for this application, even if another item is in the bag.
         Map<Set<String>,List<Integer>> groups=new LinkedHashMap<>();
         for (int i:order) groups.computeIfAbsent(Set.copyOf(r.slots.get(i)),k->new ArrayList<>()).add(i);
+        Set<String> missing=null;
         for (var group : groups.values()) {
             List<String> options = new ArrayList<>(candidate.inputs.get(group.getFirst()));
             int count=group.size();
@@ -259,22 +276,38 @@ final class Planner {
             boolean ok=false;
             int d=causeDepth;
             String msg=issue;
+            int mark=shortfalls.size();
             for (String opt : options) {
                 if (--budget < 0) break;
-                if (whole && (long)a.bag.getOrDefault(opt,0)+remaining(opt,a)<count) continue;
+                if (whole && (long)a.bag.getOrDefault(opt,0)+remaining(opt,a)<count) {
+                    if (source(opt)!=null && !protectedItems.contains(opt)) shortfalls.add(opt);
+                    continue;
+                }
                 State trial=options.size()==1?a:a.copy();
                 if (pull(trial, opt, count, chain,protectedItems) == count) {
                     if (trial!=a) a.adopt(trial);
                     ok=true;
                     for (int i:group) slots.set(i,opt);
-                    causeDepth=d; issue=msg; break;
+                    restore(mark);causeDepth=d; issue=msg; break;
                 }
             }
             if (!ok) {
-                if (whole) fail(chain.size(),r.result+" · 单种原料不足 "+count+" 个，已跳过混合合成");
-                return false;
+                if (whole) {
+                    var allowed=options.stream().filter(k->!protectedItems.contains(k)).toList();
+                    var known=allowed.stream().filter(k->source(k)!=null || a.bag.containsKey(k)).toList();
+                    if (!allowed.isEmpty()) fail(chain.size(),"缺少同种原料 · "+String.join("、",known.isEmpty()?allowed:known)+
+                            " · 每次需同一种 "+count+" 个，不能混用");
+                    else fail(chain.size(),r.result+" · 可选原料已禁用");
+                }
+                // Only collect additional mandatory ingredients for a single
+                // unambiguous recipe. Never merge failures of alternative routes.
+                if (!diagnose || groups.size()==1 || budget<=0) return false;
+                if (missing==null) missing=new LinkedHashSet<>();
+                missing.add(issue.isBlank()?String.join("、",options)+" · 原料不足":issue);
+                causeDepth=d;issue=msg;
             }
         }
+        if (missing!=null) {fail(chain.size(),String.join("；",missing));return false;}
         a.craft(r,List.copyOf(slots));
         s.adopt(a);
         return true;

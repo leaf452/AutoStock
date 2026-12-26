@@ -6,6 +6,8 @@ import java.io.IOException;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.network.chat.Component;
 import com.mojang.blaze3d.platform.InputConstants;
 
 final class ProjectionPage extends Page {
@@ -72,12 +74,18 @@ final class ProjectionPage extends Page {
                 btn(10,75,w-20,"全部材料",()->{
                     selected.checkFile();Preview.open(this,selected.all(),"全部 · "+selected.path.getFileName());
                 });
-                btn(10,100,w-20,"剩余材料",()->go(View.PROGRESS));
+                btn(10,100,w-20,"选区查缺补货",()->{
+                    selected.checkFile();
+                    AutoStock.selectStock(this);
+                }).setTooltip(Tooltip.create(Component.literal("点击后潜行＋右键选第一角，潜行＋左键选对角，然后松开潜行。\n"+
+                        "读取容器散货和箱内潜影盒，扣除已有材料后预览实际缺口。确认后开始备货。\n盘点不取走物品，不扣玩家背包。")));
                 btn(10,125,w-20,selected instanceof FileProjection?"工地比对需要 Litematica":"在工地比对并保存进度",
                         ()->go(View.SAVE)).active=!(selected instanceof FileProjection);
-                label(10,156,w-20,"仅统计建筑方块，排除箱内物品，不扣除玩家背包。",SUB);
-                if (selected.records(db).isEmpty()) label(10,172,"缺少建造进度 · 剩余模式请先比对",GOLD);
+                label(10,156,w-20,"选区查缺 · 潜行＋右键选第一角，潜行＋左键选对角。",SUB);
+                label(10,172,w-20,"按投影建筑材料扣除选区库存，不扣玩家背包。",SUB);
+                if (db.cfg.iceForWater && b>=201) label(10,188,w-20,"已开启冰块替换水桶 · 每桶换一块普通冰",TEAL);
                 btn(10,b,86,"重选文件",()->go(View.BROWSE));
+                btn(w-126,b,116,"按工地进度备货",()->go(View.PROGRESS)).active=!selected.records(db).isEmpty();
                 hint="每次只处理当前选中的一份投影";
             }
             case PROGRESS -> progress();
@@ -94,7 +102,7 @@ final class ProjectionPage extends Page {
                 containers=boxes;selected=null;inventory=null;refresh();
             });
             tab.setTooltip(net.minecraft.client.gui.components.Tooltip.create(net.minecraft.network.chat.Component.literal(
-                    boxes?"按投影中保存的容器物品实际数量备货，不追加阈值。":"按建筑材料备货，可选择全部或剩余材料，按设置追加阈值。")));
+                    boxes?"按投影中保存的容器物品实际数量备货，不追加阈值。":"可备齐全部建筑材料、选择两角盘点容器补缺，或使用工地进度。")));
             if (containers==boxes) tile(left,52,half,2,TEAL);
         }
         input(9,59,w-104,field,"目录或 .litematic 路径",1024,s->field=s);

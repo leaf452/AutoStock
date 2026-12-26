@@ -19,8 +19,12 @@ final class StationPlan {
     private int remaining;
     int produced;
     String issue="";
+    Set<String> shortfalls() {return planner.shortfalls();}
     static boolean large(int need,int unit,int stock,int onHand) {
-        return (long)need-stock-onHand>4L*unit;
+        return large(need,unit,stock,onHand,4);
+    }
+    static boolean large(int need,int unit,int stock,int onHand,int boxes) {
+        return (long)need-stock-onHand>(long)boxes*unit;
     }
     StationPlan(String item,int need,Planner planner,List<ItemStack> bag,ItemStack[] floor,int hand,
                 Map<String,Integer> loose) {
@@ -46,9 +50,12 @@ final class StationPlan {
         return remaining>0 && produced<20*Freight.unit(item) && batches.size()<256;
     }
     static Map<String,Integer> feeds(Map<String,Integer> need,Warehouse wh) {
+        return feeds(need,id->!wh.registeredCases(id).isEmpty());
+    }
+    static Map<String,Integer> feeds(Map<String,Integer> need,java.util.function.Predicate<String> hasCases) {
         var boxes=new LinkedHashMap<String,Integer>();
         need.forEach((id,n)->{
-            int amount=wh.cases(id).isEmpty()?0:n/Freight.unit(id);
+            int amount=hasCases.test(id)?n/Freight.unit(id):0;
             if (amount>0) boxes.put(id,amount);
         });
         var result=new LinkedHashMap<String,Integer>();

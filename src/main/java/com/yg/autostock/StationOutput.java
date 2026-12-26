@@ -12,6 +12,7 @@ final class StationOutput {
     private Parcel waiting;
 
     boolean empty() {return waiting==null && pending.isEmpty() && carried.isEmpty();}
+    void reset() {waiting=null;baseline=List.of();pending.clear();carried.clear();}
     boolean space() {return baseline.stream().anyMatch(ItemStack::isEmpty);}
     void begin(List<ItemStack> stacks) {
         if (!empty()) throw new IllegalStateException("上次出盒尚未核实");

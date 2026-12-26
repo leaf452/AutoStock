@@ -25,6 +25,11 @@ final class Freight {
         return s.cases()?block instanceof ChestBlock:block instanceof ShulkerBoxBlock;
     }
     boolean busy() {return direct!=null || !carried.isEmpty() || f.stage==Stage.FREIGHT;}
+    void skip() {
+        if (direct!=null) f.order.issues.put(direct,"已跳过大宗满盒领取");
+        requested.clear();carried.clear();shelf=null;sources=List.of();
+        tried.clear();emptySince=0;direct=null;feeding=false;
+    }
     void direct(String id,int amount) {
         if (Preview.CUSTOM.equals(f.order.source) || !f.order.ticket.lines().containsKey(id) ||
                 f.cargo.named.contains(id) || amount<unit(id) || amount>f.order.need(id,f.ready))
@@ -41,6 +46,17 @@ final class Freight {
         if (!carried.isEmpty()) throw new IllegalStateException("仍有未交接的满盒");
         feeding=station;
         requested.clear();requested.putAll(cases);
+        if (station && f.db.cfg.smartRoute && requested.size()>1) {
+            var points=new LinkedHashMap<String,P>();
+            for (String id:cases.keySet()) f.caseSources(id).stream()
+                    .min(Comparator.comparingDouble(s->s.node().dist(f.mc.player.position())))
+                    .ifPresent(s->points.put(id,s.node().p()));
+            if (points.size()==cases.size()) {
+                requested.clear();
+                for (String id:PickupRoute.order(points,P.of(f.mc.player.blockPosition()),List.of(f.wh.station.stand)))
+                    requested.put(id,cases.get(id));
+            }
+        }
         shelf=null;sources=List.of();tried.clear();f.stage=Stage.FREIGHT;
     }
     Map<Integer,String> load() {return Collections.unmodifiableMap(carried);}
@@ -59,6 +75,7 @@ final class Freight {
         shelf=null;
         f.db.save();
     }
+    void resume() {if (emptySince!=0) emptySince=System.nanoTime();}
     void run() {
         if (requested.isEmpty() || f.cargo.free()<=1) {
             if (carried.isEmpty() && !requested.isEmpty()) {
@@ -74,7 +91,7 @@ final class Freight {
         if (shelf==null) {
             // Keep this trip's bindings for a safe recheck after a pause.
             if (sources.isEmpty() || !sources.getFirst().item().equals(id)) {
-                sources=f.wh.cases(id);tried.clear();
+                sources=f.caseSources(id);tried.clear();
             }
             shelf=sources.stream().filter(s->!tried.contains(s.node().p()))
                     .min(Comparator.comparingDouble(s->s.node().dist(f.mc.player.position()))).orElse(null);
@@ -101,7 +118,7 @@ final class Freight {
                 shelf=shelf.update(0,false);f.wh.set(shelf);
             }
             f.status="等待大宗箱补满盒 · "+Catalog.label(id)+" · "+shelf.node().p();
-            if ((System.nanoTime()-emptySince)/1_000_000>=f.refillMillis) releaseShelf("");
+            if ((System.nanoTime()-emptySince)/1_000_000>=f.db.cfg.refillMillis) releaseShelf("");
             else f.delay=3;
             return;
         }

@@ -13,11 +13,10 @@ final class TierPage extends Page {
         Tier tier() {return new Tier(number(floor,true),in,number(extra,true),out);}
     }
     List<Edit> edits=new ArrayList<>();
-    String preview="minecraft:cobblestone", demand="1729", seconds;
+    String preview="minecraft:cobblestone", demand="1729";
     TierPage(Screen parent) {
-        super(parent,"备货阈值  /  大宗补盒");
+        super(parent,"备货阈值");
         for (var t:db.cfg.tiers) edits.add(new Edit(t));
-        seconds=java.math.BigDecimal.valueOf(db.cfg.refillMillis,3).stripTrailingZeros().toPlainString();
     }
     List<Tier> tiers() {return edits.stream().map(Edit::tier).toList();}
     private void save() {
@@ -25,11 +24,10 @@ final class TierPage extends Page {
         var sizes=new HashSet<Integer>(List.of(16,64));
         Catalog.items.values().forEach(e->sizes.add(e.icon().getMaxStackSize()));
         for (int size:sizes) validate(list,size);
-        int ms;
-        try {ms=new java.math.BigDecimal(seconds.strip()).movePointRight(3).intValueExact();}
-        catch (RuntimeException e) {throw new IllegalArgumentException("补盒时间请填秒数，如 3 或 2.5");}
-        if (ms<100 || ms>600000) throw new IllegalArgumentException("补盒时间请设在 0.1 到 600 秒之间");
-        db.cfg.refillMillis=ms;db.cfg.tiers=new ArrayList<>(list);db.settings();
+        var previous=db.cfg.tiers;
+        db.cfg.tiers=new ArrayList<>(list);
+        try {db.settings();}
+        catch (RuntimeException ex) {db.cfg.tiers=previous;throw ex;}
         AutoStock.lastTicket=null;
         onClose();
     }
@@ -48,14 +46,11 @@ final class TierPage extends Page {
         }
         label(11,b-77,w-18,"其余数量不追加 · 只取最高命中档 · 不可堆叠免追加",SUB);
         btn(9,b-62,88,Catalog.label(preview),()->show(new ItemPage(this,ItemPage.Kind.PICK)));
-        input(102,b-62,66,demand,"预览数量",10,v->demand=v);
-        label(176,b-57,"补盒等待",SUB);
-        input(227,b-62,w-254,seconds,"秒",8,v->seconds=v);
-        label(w-22,b-57,"秒",SUB);
+        input(102,b-62,78,demand,"预览数量",10,v->demand=v);
         tile(9,b-38,w-18,30,TILE);
         pager(8,b);
         btn(101,b,57,"新增档",()->{edits.add(new Edit(new Tier(3,Unit.BOX,2,Unit.STACK)));page=(edits.size()-1)/rows;refresh();});
-        btn(161,b,70,"恢复默认",()->{edits.clear();defaults().forEach(t->edits.add(new Edit(t)));seconds="4";refresh();});
+        btn(161,b,70,"恢复默认",()->{edits.clear();defaults().forEach(t->edits.add(new Edit(t)));refresh();});
         btn(w-68,b,60,"保存",this::save);
         hint="点单位在个、组、盒之间切换 · 1 盒 = 27 组";
     }

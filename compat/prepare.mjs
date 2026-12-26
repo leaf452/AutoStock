@@ -25,6 +25,8 @@ async function get(url,p,d,a='sha1'){
 }
 const json=p=>JSON.parse(fs.readFileSync(p,'utf8').replace(/^\uFEFF/,''));
 const manifest=json(await get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json',cache+'/manifest.json'));
+await get('https://repo.maven.apache.org/maven2/org/jetbrains/annotations/26.0.2/annotations-26.0.2.jar',
+  cache+'/annotations-26.0.2.jar','2037be378980d3ba9333e97955f3b2cde392aa124d04ca73ce2eee6657199297','sha256');
 const pending=[];
 for (let v of process.argv.length>2?process.argv.slice(2):Object.keys(versions)) {
   const [bar,digest,...mods]=versions[v],dir=cache+'/'+v;

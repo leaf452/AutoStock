@@ -201,17 +201,23 @@ final class Preview extends Page {
     final Set<String> plain=new LinkedHashSet<>();
     final Set<String> hidden=new HashSet<>();
     final boolean contents;
+    record Comparison(Map<String,Integer> needs,Map<String,Integer> stock,String detail,int containers,boolean ice,Warehouse.Area area) {}
+    final Comparison comparison;
     static void open(Screen parent, Map<String,Integer> map,String source) {
         var cfg=AutoStock.db.cfg;
+        if (cfg.iceForWater && !cfg.ignore.contains(ProjectionStock.WATER) && parent instanceof ProjectionPage page && !page.containers &&
+                !source.startsWith(CONTENTS))
+            map=ProjectionStock.missing(map,Map.of(),true);
         var requests=map.entrySet().stream().map(e->new Request(e.getKey(),e.getValue())).toList();
         var ticket=prepare(requests,Catalog::size,cfg.ignore,CUSTOM.equals(source) || RENAME.equals(source) ||
                 source.startsWith(CONTENTS)?List.of():cfg.tiers);
-        AutoStock.lastTicket=ticket;AutoStock.lastSource=source;
+        AutoStock.lastTicket=ticket;AutoStock.lastSource=source;AutoStock.lastComparison=null;
         net.minecraft.client.Minecraft.getInstance().gui.setScreen(new Preview(parent,ticket,source));
     }
     Preview(Screen parent,Ticket ticket,String source) {
-        super(parent,"备货预览  /  "+source);this.ticket=ticket;this.source=source;
+        super(parent,(source.startsWith("选区补缺 · ")?"缺口预览  /  ":"备货预览  /  ")+source);this.ticket=ticket;this.source=source;
         contents=source.startsWith(CONTENTS);
+        comparison=ticket==AutoStock.lastTicket && source.startsWith("选区补缺 · ")?AutoStock.lastComparison:null;
         ticket.lines().forEach((k,v)->amounts.put(k,Integer.toString(v.target())));
     }
     void append(String id) {
@@ -240,7 +246,7 @@ final class Preview extends Page {
         return new Ticket(Collections.unmodifiableMap(out),Collections.unmodifiableMap(ignore),Set.copyOf(unrenamed));
     }
     private void remember() {
-        AutoStock.lastTicket=edited();AutoStock.lastSource=source;
+        AutoStock.lastTicket=edited();AutoStock.lastSource=source;AutoStock.lastComparison=comparison;
     }
     @Override public void onClose() {safe(()->{remember();super.onClose();});}
     @Override void build() {
@@ -248,7 +254,11 @@ final class Preview extends Page {
         for (var id:ticket.ignored().keySet()) if (!hidden.contains(id)) ids.add(id);
         boolean named=amounts.keySet().stream().anyMatch(id->!ContainerList.name(id).isEmpty());
         int amountX=w-103,rawX=amountX-46,modeX=rawX-(named?60:0);
-        label(12,37,"物品",SUB);label(rawX,37,"原始",SUB);label(amountX,37,"目标",TEAL);
+        boolean counted=comparison!=null;
+        int haveX=modeX-46;
+        label(12,37,"物品",SUB);
+        if (counted) label(haveX,37,"已有",SUB);
+        label(rawX,37,counted?"缺口":"原始",SUB);label(amountX,37,"目标",TEAL);
         if (named) label(modeX,37,"名称",SUB);
         range(ids.size(),(b-68)/22);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
@@ -259,7 +269,20 @@ final class Preview extends Page {
             String restriction=noCraft?(CUSTOM.equals(source)?"§6[禁合成] §f":"§6[现货] §f"):"";
             boolean enabled=amounts.containsKey(id);
             icon(10,t+2,id);
-            label(30,t+6,modeX-34,restriction+Catalog.label(id),enabled?WHITE:SUB);
+            label(30,t+6,(counted?haveX:modeX)-34,restriction+Catalog.label(id),enabled?WHITE:SUB);
+            if (counted) {
+                int have=comparison.stock().getOrDefault(id,0);
+                label(haveX,t+6,43,String.valueOf(have),SUB);
+                int needed=comparison.needs().getOrDefault(id,0);
+                draws.add((g,mx,my)->{
+                    if (!over(mx,my,8,t,rawX-9,20)) return;
+                    if (id.equals(ProjectionStock.ICE) && comparison.ice() && comparison.needs().containsKey(ProjectionStock.WATER))
+                        tip(g,mx,my,"普通冰需求 "+needed+" · 已有 "+have,
+                                "水桶需求 "+comparison.needs().get(ProjectionStock.WATER)+" · 已有 "+
+                                comparison.stock().getOrDefault(ProjectionStock.WATER,0),"每缺一个水桶用一块普通冰补齐");
+                    else tip(g,mx,my,Catalog.label(id),"投影需要 "+needed+" · 选区已有 "+have);
+                });
+            }
             if (enabled) {
                 label(rawX,t+6,43,line==null?"新增":String.valueOf(line.original()),SUB);
                 if (!ContainerList.name(id).isEmpty()) button(modeX,t+1,54,18,plain.contains(id)?"不改名":"§b改名",()->{
@@ -288,9 +311,14 @@ final class Preview extends Page {
         }
         btn(w-95,b,86,"§a开始备货",()->{
             remember();
-            AutoStock.start(new Fulfill(minecraft,db,AutoStock.lastTicket,source,AutoStock.recipes()));
+            var next=new Fulfill(minecraft,db,AutoStock.lastTicket,source,AutoStock.recipes());
+            if (comparison!=null) {
+                next.countedArea=comparison.area();
+                next.order.notes.add(comparison.detail());next.checkpoint();
+            }
+            AutoStock.start(next);
         }).active=!amounts.isEmpty()&&!AutoStock.active();
-        hint="已忽略 "+(ids.size()-amounts.size())+" 种";
+        hint=(counted?"已读 "+comparison.containers()+" 个容器 · 按实际缺口备货 · ":"")+"已忽略 "+(ids.size()-amounts.size())+" 种";
         if (!amounts.isEmpty()) {
             List<String> missing=new ArrayList<>();
             boolean stationReady=wh.station.complete();
@@ -303,12 +331,12 @@ final class Preview extends Page {
                 if (stationReady || needTable && needCut) break;
                 String id=ContainerList.base(entry.getKey());
                 if (db.cfg.noCraft.contains(id)) continue;
-                var s=wh.byItem(id);
+                var s=wh.bulkSource(id);
                 int target;
                 try {target=number(entry.getValue(),true);} catch (IllegalArgumentException ex) {continue;}
                 boolean available=s!=null && !s.missing() && s.warning().isBlank();
                 int loose=id.equals(entry.getKey()) && !wh.cases(id).isEmpty()?target%Freight.unit(id):target;
-                boolean enoughStock=loose==0 || available && (s.mode()==Warehouse.Mode.BULK || s.quantity()>=loose);
+                boolean enoughStock=loose==0 || available || wh.normalCount(id,db.cfg.mixedStorage)>=loose;
                 if (CUSTOM.equals(source)?target==0:enoughStock) continue;
                 var r=recipes.getOrDefault(id,List.of());
                 if (r.isEmpty()) continue;
