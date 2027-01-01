@@ -1,8 +1,16 @@
 # AutoStock 自动备货
 
-AutoStock **1.4.2** 是 Minecraft Java 版 Fabric 的**纯客户端**自动备货模组。登记仓库后，它会按投影或清单取料、合成、装盒和入库。
+AutoStock **1.4.3** 是 Minecraft Java 版 Fabric 的**纯客户端**自动备货模组。登记仓库后，它会按投影或清单取料、合成、装盒和入库。
 
 本版提供 Minecraft 26.3、26.2、26.1 和 1.21.11 的独立安装包。
+
+## 1.4.3 更新
+
+- **六种界面风格**可在“设置 → 界面风格”预览。点击风景即可切换并保存，主菜单和游戏内都能用。
+- **投影先运满盒**。不同货种的纯满盒可以同趟带回。背包留一个周转格，满盒运完再处理散货、制作和改名。
+- **尽量装满再出盒**。多趟散货可以继续装入同一盒。还有同类半组时先尝试合并，遇到放不下的物品也会检查后续条目。合成站的 3 号盒可以接着装下一种成品和散货。
+
+详见[界面风格](使用说明.md#界面风格)、[大宗满盒箱](使用说明.md#大宗满盒箱)和[批量合成](使用说明.md#批量合成)。
 
 ## 1.4.2 更新
 
@@ -60,10 +68,10 @@ AutoStock **1.4.2** 是 Minecraft Java 版 Fabric 的**纯客户端**自动备�
 
 | Minecraft | Fabric Loader | Java | Baritone | AutoStock JAR |
 | --- | --- | --- | --- | --- |
-| 26.3 | 0.20.1+ | 25+ | 1.20.0 | `autostock-1.4.2-mc26.3.jar` |
-| 26.2 | 0.20.1+ | 25+ | 1.19.0 | `autostock-1.4.2-mc26.2.jar` |
-| 26.1 | 0.20.1+ | 25+ | 1.18.0 | `autostock-1.4.2-mc26.1.jar` |
-| 1.21.11 | 0.19.0+ | 21+ | 1.17.0 | `autostock-1.4.2-mc1.21.11.jar` |
+| 26.3 | 0.20.1+ | 25+ | 1.20.0 | `autostock-1.4.3-mc26.3.jar` |
+| 26.2 | 0.20.1+ | 25+ | 1.19.0 | `autostock-1.4.3-mc26.2.jar` |
+| 26.1 | 0.20.1+ | 25+ | 1.18.0 | `autostock-1.4.3-mc26.1.jar` |
+| 1.21.11 | 0.19.0+ | 21+ | 1.17.0 | `autostock-1.4.3-mc1.21.11.jar` |
 
 模组包内嵌 Fabric API 的基础、生命周期、界面与按键模块，保留原始 Apache 2.0 许可。1.21.11 使用 `fabric-key-binding-api-v1`，26.x 使用 `fabric-key-mapping-api-v1`。装有完整 Fabric API 时由加载器选择兼容版本。
 
@@ -82,7 +90,7 @@ AutoStock **1.4.2** 是 Minecraft Java 版 Fabric 的**纯客户端**自动备�
 在仓库根目录用 JDK 25 构建。`build.ps1` 从 PCL 的 26.3 实例读取依赖（默认 `D:\app\pcl2\.minecraft\versions\26.3-Fabric_0.20.1`，可用 `-Instance` 指定）。该构建实例需有对应的 Mod Menu JAR（`modmenu-21*.jar`）。
 
 ```powershell
-.\build.ps1          # 生成 build\libs\autostock-1.4.2-mc26.3.jar
+.\build.ps1          # 生成 build\libs\autostock-1.4.3-mc26.3.jar
 .\build.ps1 -Test    # 同时运行离线检查
 ```
 

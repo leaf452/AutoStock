@@ -301,6 +301,32 @@ public final class Check {
         }
         section("automation options and pickup routes");
     }
+    static void themes() throws Exception {
+        var themes=Theme.values();
+        eq(themes.length,6);
+        var titles=new HashSet<String>();
+        var palettes=new HashSet<List<Integer>>();
+        var home=Files.createTempDirectory(Path.of("tests"),"themes-");
+        var settings=home.resolve("settings.json");
+        eq(new Data(home).cfg.theme,Theme.DEFAULT);
+        Data.text(settings,"{\"fastCraft\":false}");
+        var legacy=new Data(home);
+        eq(legacy.cfg.theme,Theme.DEFAULT);eq(legacy.cfg.fastCraft,false);
+        for (String invalid:List.of("\"unknown-theme\"","42","{}","null")) {
+            Data.text(settings,"{\"theme\":"+invalid+",\"fastCraft\":false}");
+            var recovered=new Data(home).cfg;
+            eq(recovered.theme,Theme.DEFAULT);eq(recovered.fastCraft,false);
+        }
+        for (var theme:themes) {
+            eq(theme.title.isBlank(),false);eq(titles.add(theme.title),true);
+            eq(palettes.add(List.of(theme.panel,theme.header,theme.accent,theme.text,theme.sub,
+                    theme.selected,theme.hover,theme.tile,theme.dark)),true);
+            legacy.cfg.theme=theme;
+            legacy.settings();
+            eq(new Data(home).cfg.theme,theme);
+        }
+        section("theme palettes and settings");
+    }
     static void transfer() throws Exception {
         var home=Files.createTempDirectory(Path.of("tests"),"handoff-");
         var data=new Data(home);data.folder=home.resolve("a");data.dimension="minecraft:overworld";
@@ -325,6 +351,7 @@ public final class Check {
         data.cfg.stationBoxes=7;data.cfg.pickupTicks=110;data.cfg.autoPack=false;
         data.cfg.autoEat=false;data.cfg.repairBatch=27;data.cfg.repairTo=90;
         data.cfg.highlightSeconds=45;data.cfg.eatFromBag=false;data.cfg.iceForWater=true;
+        data.cfg.theme=Arrays.stream(Theme.values()).filter(t->t!=Theme.DEFAULT).findFirst().orElseThrow();
         var file=Transfer.export(data,true,false);
         var parsed=Transfer.read(file,data.dimension);
         eq(parsed.settings().highlightSeconds,45);eq(parsed.settings().eatFromBag,false);eq(parsed.settings().iceForWater,true);
@@ -354,10 +381,15 @@ public final class Check {
         var local=new Data(home.resolve("local"));local.folder=home.resolve("b");
         local.dimension=data.dimension;local.world=new Data.World();local.world.depot.food.add(p);
         local.cfg.custom.put("minecraft:stone",7);local.cfg.renamed.put("minecraft:stone|本地",1);
+        var localTheme=Arrays.stream(Theme.values()).filter(t->t!=data.cfg.theme && t!=Theme.DEFAULT)
+                .findFirst().orElseThrow();
+        local.cfg.theme=localTheme;
+        eq(parsed.settings().theme,data.cfg.theme);
         parsed.settings().autoUpdateCheck=true;
         var backup=Transfer.install(local,parsed,true);
         var persisted=new Data(local.base).cfg;
         eq(persisted.autoUpdateCheck,false);
+        eq(local.cfg.theme,localTheme);eq(persisted.theme,localTheme);
         eq(persisted.highlightSeconds,45);eq(persisted.eatFromBag,false);eq(persisted.iceForWater,true);
         eq(local.cfg.smartRoute || local.cfg.autoPack || local.cfg.autoEat,false);
         eq(List.of(local.cfg.pickaxeReserve,local.cfg.stationBoxes,local.cfg.pickupTicks,
@@ -366,6 +398,7 @@ public final class Check {
         eq(local.cfg.renamed,Map.of("minecraft:stone|本地",1));eq(local.cfg.custom,Map.of("minecraft:stone",7));
         eq(local.world.depot.shelves,wh.shelves);
         Transfer.install(local,Transfer.read(backup,local.dimension),true);
+        eq(local.cfg.theme,localTheme);
         eq(local.cfg.highlightSeconds,30);eq(local.cfg.eatFromBag,true);eq(local.cfg.iceForWater,false);
         eq(local.cfg.autoPack && local.cfg.smartRoute && local.cfg.autoEat,true);
         eq(local.cfg.noCraft,Set.of());eq(local.world.depot.food,List.of(p));eq(local.world.depot.shelves,Map.of());
@@ -550,6 +583,58 @@ public final class Check {
         var box=new ItemStack(Items.SHULKER_BOX);
         box.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(items));
         return box;
+    }
+    static void packingRoom() {
+        String stone="minecraft:stone", pearl="minecraft:ender_pearl", bucket="minecraft:water_bucket";
+        var stones=new ItemStack(Items.STONE);
+        var pearls=new ItemStack(Items.ENDER_PEARL);
+        var water=new ItemStack(Items.WATER_BUCKET);
+        var slots=new ArrayList<>(Collections.nCopies(27,new ItemStack(Items.GLASS,64)));
+        slots.set(0,stones.copyWithCount(32));
+        eq(Shipping.roomAfterReady(slots,Map.of(pearl,64,stone,5),stone,stones),27);
+        var named=stones.copy();
+        named.set(DataComponents.CUSTOM_NAME,Component.literal("named"));
+        eq(Shipping.roomAfterReady(slots,Map.of(),stone+"|named",named),0);
+        slots.set(0,named.copyWithCount(32));
+        eq(Shipping.roomAfterReady(slots,Map.of(),stone,stones),0);
+        eq(Shipping.roomAfterReady(slots,Map.of(pearl,1),stone+"|named",named),32);
+
+        slots.set(0,stones.copyWithCount(32));
+        slots.set(1,pearls.copyWithCount(12));
+        slots.set(2,ItemStack.EMPTY);
+        slots.set(3,ItemStack.EMPTY);
+        // Four pearls merge. Overflow claims an empty slot in units of 16.
+        eq(Shipping.roomAfterReady(slots,Map.of(pearl,4,bucket,1),stone,stones),96);
+        eq(Shipping.roomAfterReady(slots,Map.of(pearl,5,bucket,1),stone,stones),32);
+        eq(Shipping.roomAfterReady(slots,Map.of(bucket,3),pearl,pearls),4);
+        eq(Shipping.roomAfterReady(slots,Map.of(stone,64,pearl,4),bucket,water),1);
+        eq(Shipping.roomAfterReady(List.of(),Map.of(),bucket,water),27);
+        section("mixed packing capacity");
+    }
+    static void projectionCases() {
+        String stone="minecraft:stone", pearl="minecraft:ender_pearl", bucket="minecraft:water_bucket";
+        String slab="minecraft:stone_slab", named=stone+"|named", skipped="minecraft:cobblestone";
+        var ticket=new Ticket(Map.of(stone,new Line(1728,5,1733,""),pearl,new Line(900,0,900,""),
+                bucket,new Line(55,0,55,""),slab,new Line(1728,0,1728,""),
+                named,new Line(1728,0,1728,""),skipped,new Line(1728,0,1728,"")),Map.of());
+        var projection=new Order(ticket,"全部 · test.litematic");
+        var registered=Set.of(stone,pearl,bucket,named,skipped);
+        projection.issues.put(skipped,"skipped source");
+        eq(Freight.projectionCases(projection,Map.of(),registered::contains),Map.of(stone,1,pearl,2,bucket,2));
+        eq(Freight.projectionCases(projection,Map.of(),id->false),Map.of());
+        for (String source:List.of(Preview.CUSTOM,Preview.RENAME))
+            eq(Freight.projectionCases(new Order(ticket,source),Map.of(),id->true),Map.of());
+
+        // Each count contributes one item, so omitting any of the six leaves a full case.
+        projection.boxed=Map.of(stone,1);
+        projection.deposit(new P(1,1,1),0);
+        projection.boxed=Map.of(stone,1);
+        projection.transit.put(stone,1);
+        projection.staged.put(stone,1);
+        projection.skipGoods("skipped parcel",Map.of(stone,1));
+        eq(Freight.projectionCases(projection,Map.of(),registered::contains),Map.of(stone,1,pearl,2,bucket,2));
+        eq(Freight.projectionCases(projection,Map.of(stone,1),registered::contains),Map.of(pearl,2,bucket,2));
+        section("projection full case reservations");
     }
     static void bulkAndStation() {
         String stone="minecraft:stone", slab="minecraft:stone_slab", pearl="minecraft:ender_pearl";
@@ -859,6 +944,8 @@ public final class Check {
         mixedWarehouse();
         servuxSnapshots(server.overworld().registryAccess());
         bulkAndStation();
+        packingRoom();
+        projectionCases();
         projectionAndMeals();
         fastCraft();
         var base=new ItemStack(Items.COBBLESTONE,12);
@@ -1016,7 +1103,7 @@ public final class Check {
         if (args.length==1 && args[0].equals("ledger")) {ledger();return;}
         if (args.length==1 && args[0].equals("planner")) {planner();return;}
         try {
-            rules();planner();priorities();warehouse();roads();optionsAndRoutes();releases();transfer();inventoryProjection();splits();ledger();vanilla();section("ALL");
+            rules();planner();priorities();warehouse();roads();optionsAndRoutes();themes();releases();transfer();inventoryProjection();splits();ledger();vanilla();section("ALL");
         } catch (Throwable failure) {
             failure.printStackTrace();System.exit(1);
         }

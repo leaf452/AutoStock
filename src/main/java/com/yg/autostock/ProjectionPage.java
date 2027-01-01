@@ -53,24 +53,24 @@ final class ProjectionPage extends Page {
         switch (view) {
             case BROWSE -> browse();
             case FILE -> {
-                label(10,39,w-20,selected.path.getFileName().toString(),TEAL);
+                label(10,39,w-20,selected.path.getFileName().toString(),theme.accent);
                 if (containers) {
-                    label(10,57,w-20,selected.regions()+" 个区域  ·  "+inventory.inventories()+" 个非空容器",SUB);
+                    label(10,57,w-20,selected.regions()+" 个区域  ·  "+inventory.inventories()+" 个非空容器",theme.sub);
                     long names=inventory.items().keySet().stream().filter(id->!ContainerList.name(id).isEmpty()).count();
                     label(10,76,w-20,inventory.items().size()+" 个条目  ·  "+names+" 个改名条目  ·  "+
-                            inventory.items().values().stream().mapToLong(Integer::longValue).sum()+" 件",WHITE);
+                            inventory.items().values().stream().mapToLong(Integer::longValue).sum()+" 件",theme.text);
                     btn(10,96,w-20,"备货预览",()->{
                         selected.checkFile();
                         Preview.open(this,inventory.items(),Preview.CONTENTS+selected.path.getFileName());
                     }).active=!inventory.items().isEmpty();
-                    if (inventory.items().isEmpty()) label(10,125,w-20,"未找到已保存的容器物品",GOLD);
-                    if (inventory.complex()>0) label(10,142,w-20,"含额外组件 "+inventory.complex()+" 格 · 仅匹配物品与名称",GOLD);
-                    if (inventory.unknown()>0) label(10,159,w-20,"未生成战利品 "+inventory.unknown()+" 处",GOLD);
+                    if (inventory.items().isEmpty()) label(10,125,w-20,"未找到已保存的容器物品",theme.gold);
+                    if (inventory.complex()>0) label(10,142,w-20,"含额外组件 "+inventory.complex()+" 格 · 仅匹配物品与名称",theme.gold);
+                    if (inventory.unknown()>0) label(10,159,w-20,"未生成战利品 "+inventory.unknown()+" 处",theme.gold);
                     btn(10,b,86,"重选文件",()->go(View.BROWSE));
                     hint="容器实际数量  ·  不追加阈值";
                     break;
                 }
-                label(10,55,w-20,selected.regions()+" 个区域 · 工地记录 "+selected.records(db).size()+" 份",SUB);
+                label(10,55,w-20,selected.regions()+" 个区域 · 工地记录 "+selected.records(db).size()+" 份",theme.sub);
                 btn(10,75,w-20,"全部材料",()->{
                     selected.checkFile();Preview.open(this,selected.all(),"全部 · "+selected.path.getFileName());
                 });
@@ -81,9 +81,9 @@ final class ProjectionPage extends Page {
                         "读取容器散货和箱内潜影盒，扣除已有材料后预览实际缺口。确认后开始备货。\n盘点不取走物品，不扣玩家背包。")));
                 btn(10,125,w-20,selected instanceof FileProjection?"工地比对需要 Litematica":"在工地比对并保存进度",
                         ()->go(View.SAVE)).active=!(selected instanceof FileProjection);
-                label(10,156,w-20,"选区查缺 · 潜行＋右键选第一角，潜行＋左键选对角。",SUB);
-                label(10,172,w-20,"按投影建筑材料扣除选区库存，不扣玩家背包。",SUB);
-                if (db.cfg.iceForWater && b>=201) label(10,188,w-20,"已开启冰块替换水桶 · 每桶换一块普通冰",TEAL);
+                label(10,156,w-20,"选区查缺 · 潜行＋右键选第一角，潜行＋左键选对角。",theme.sub);
+                label(10,172,w-20,"按投影建筑材料扣除选区库存，不扣玩家背包。",theme.sub);
+                if (db.cfg.iceForWater && b>=201) label(10,188,w-20,"已开启冰块替换水桶 · 每桶换一块普通冰",theme.accent);
                 btn(10,b,86,"重选文件",()->go(View.BROWSE));
                 btn(w-126,b,116,"按工地进度备货",()->go(View.PROGRESS)).active=!selected.records(db).isEmpty();
                 hint="每次只处理当前选中的一份投影";
@@ -103,7 +103,7 @@ final class ProjectionPage extends Page {
             });
             tab.setTooltip(net.minecraft.client.gui.components.Tooltip.create(net.minecraft.network.chat.Component.literal(
                     boxes?"按投影中保存的容器物品实际数量备货，不追加阈值。":"可备齐全部建筑材料、选择两角盘点容器补缺，或使用工地进度。")));
-            if (containers==boxes) tile(left,52,half,2,TEAL);
+            if (containers==boxes) tile(left,52,half,2,theme.accent);
         }
         input(9,59,w-104,field,"目录或 .litematic 路径",1024,s->field=s);
         btn(w-91,59,39,"打开",()->choose(Path.of(field.strip().replace("\"",""))));
@@ -115,7 +115,7 @@ final class ProjectionPage extends Page {
         } catch(IOException e) {warning="无法读取目录，请输入其他路径";}
         int count=Math.max(1,(h-19-TOP)/ROW);
         scroll.layout(x+w-15,y+TOP,count*ROW,contents.size(),count);
-        if (contents.isEmpty()) label(10,TOP+14,w-20,"这里没有 .litematic，请输入路径或拖入文件。",GOLD);
+        if (contents.isEmpty()) label(10,TOP+14,w-20,"这里没有 .litematic，请输入路径或拖入文件。",theme.gold);
         hint=contents.size()+" 项  ·  "+dir;
     }
     private int at(double mx,double my) {
@@ -140,7 +140,7 @@ final class ProjectionPage extends Page {
     @Override public boolean mouseReleased(MouseButtonEvent e) {return scroll.release()||super.mouseReleased(e);}
     @Override void paint(GuiGraphicsExtractor g,int mx,int my) {
         if (view!=View.BROWSE) return;
-        scroll.paint(g);
+        scroll.paint(g,theme);
         int hover=at(mx,my);
         for (int i=scroll.offset;i<Math.min(contents.size(),scroll.offset+scroll.visible);i++) {
             var path=contents.get(i);
@@ -148,22 +148,22 @@ final class ProjectionPage extends Page {
             boolean folder=Files.isDirectory(path);
             String text=path.getFileName().toString();
             if (!folder) text=text.substring(0,text.length()-".litematic".length());
-            g.fill(x+8,t,x+w-19,t+ROW-1,i==hover?0xff627872:i%2==0?0xff414445:0xff303435);
+            g.fill(x+8,t,x+w-19,t+ROW-1,i==hover?theme.hover:i%2==0?theme.tile:theme.dark);
             if (folder) {
                 g.fill(a,t+5,a+6,t+12,0xffc09618);
                 g.fill(a,t+7,a+12,t+14,0xfff5d62b);
                 g.fill(a+1,t+6,a+5,t+8,0xfff5d62b);
             } else {
-                g.fill(a,t+3,a+12,t+15,0xff4476e6);g.outline(a,t+3,12,12,WHITE);
-                g.text(font,"L",a+3,t+5,WHITE,false);
+                g.fill(a,t+3,a+12,t+15,0xff4476e6);g.outline(a,t+3,12,12,0xfff5fbf8);
+                g.text(font,"L",a+3,t+5,0xfff5fbf8,false);
             }
-            g.text(font,fit(text,w-58),a+18,t+5,WHITE);
+            g.text(font,fit(text,w-58),a+18,t+5,theme.text);
             if (i==hover && font.width(text)>w-58) tip(g,mx,my,text);
         }
     }
     private void progress() {
         var records=selected.records(db);
-        label(9,36,w-18,"选择本次工地 · "+db.dimension,TEAL);
+        label(9,36,w-18,"选择本次工地 · "+db.dimension,theme.accent);
         range(records.size(),(b-53)/23);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             var s=records.get(i);
@@ -172,7 +172,7 @@ final class ProjectionPage extends Page {
                 Preview.open(this,s.remaining(),"剩余 · "+s.name()+" · "+s.label());
             });
         }
-        if (total==0) label(10,61,"缺少建造进度",GOLD);
+        if (total==0) label(10,61,"缺少建造进度",theme.gold);
         pager(9,b);
         btn(w-182,b,86,"补充进度",()->go(View.SAVE)).active=!(selected instanceof FileProjection);
         btn(w-92,b,83,"全部材料",()->{selected.checkFile();Preview.open(this,selected.all(),"全部 · "+selected.path.getFileName());});
@@ -180,7 +180,7 @@ final class ProjectionPage extends Page {
     }
     private void save() {
         var placements=selected.placements();
-        label(10,36,w-20,"选择与文件匹配的工地放置 · "+db.dimension,TEAL);
+        label(10,36,w-20,"选择与文件匹配的工地放置 · "+db.dimension,theme.accent);
         range(placements.size(),(b-54)/23);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             var p=placements.get(i);
@@ -189,8 +189,8 @@ final class ProjectionPage extends Page {
             });
         }
         if (total==0) {
-            label(10,63,"缺少建造进度",GOLD);
-            label(10,81,w-19,"请在工地用 Litematica 启用该文件的对应放置。",SUB);
+            label(10,63,"缺少建造进度",theme.gold);
+            label(10,81,w-19,"请在工地用 Litematica 启用该文件的对应放置。",theme.sub);
         }
         pager(9,b);
         hint="需完整加载投影涉及的工地区块，未加载的区块不会计为缺料";

@@ -78,7 +78,7 @@ final class StationPage extends Page {
 
     @Override void build() {
         if (!current()) {
-            label(10,34,w-20,"当前仓库已改变，请重新打开首页",GOLD);
+            label(10,34,w-20,"当前仓库已改变，请重新打开首页",theme.gold);
             return;
         }
         var points=Point.values();
@@ -87,7 +87,7 @@ final class StationPage extends Page {
         for (var point:points) if (point.get(station)!=null) count++;
         String mode=!db.cfg.useStation?"大单自动投料已关闭":db.cfg.stationBoxes==0?"需要合成时自动使用":
                 "同一成品需制作超过 "+db.cfg.stationBoxes+" 盒时自动使用";
-        label(10,34,w-20,(station.complete()?"已登记":"已登记 "+count+" / "+points.length)+" · "+mode,TEAL);
+        label(10,34,w-20,(station.complete()?"已登记":"已登记 "+count+" / "+points.length)+" · "+mode,theme.accent);
         range(points.length,(b-50)/21);
         boolean editing=!AutoStock.active();
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
@@ -96,10 +96,10 @@ final class StationPage extends Page {
             int y=50+21*(i%rows);
             String location=value==null?"未登记":value instanceof Node n ?
                     n.p()+(n.other()==null?"":" / "+n.other()) : value.toString();
-            label(10,y+5,w-123,point.label+" · "+location,value==null?SUB:WHITE);
+            label(10,y+5,w-123,point.label+" · "+location,value==null?theme.sub:theme.text);
             if (value!=null) draws.add((g,mx,my)->{
                 if (over(mx,my,8,y,w-117,20)) {
-                    g.outline(x+8,this.y+y,w-117,20,TEAL);
+                    g.outline(x+8,this.y+y,w-117,20,theme.accent);
                     tip(g,mx,my,point.label+" · "+location,"高亮点位 "+Stockroom.highlightDuration());
                 }
             });

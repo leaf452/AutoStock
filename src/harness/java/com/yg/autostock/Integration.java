@@ -40,6 +40,11 @@ public final class Integration implements ClientModInitializer {
     boolean reuse() {return suite.equals("gates-reuse");}
     boolean fullStash() {return suite.equals("surplus-full");}
     boolean efficiency() {return suite.equals("efficiency");}
+    boolean packing() {return suite.equals("packing");}
+    boolean packingRecovery() {return suite.equals("packing-recovery");}
+    boolean stationPacking() {return suite.equals("station-packing");}
+    boolean stationCraft() {return suite.equals("station-craft") || stationMixed();}
+    boolean stationMixed() {return suite.equals("station-mixed");}
     boolean mixedStorage() {return suite.equals("mixed-storage");}
     final Map<String,Integer> extraItems=new LinkedHashMap<>();
     int maxParked;
@@ -80,7 +85,7 @@ public final class Integration implements ClientModInitializer {
     boolean standalone() {return suite.equals("naming-standalone");}
     boolean renameForce() {return suite.equals("naming-force");}
     boolean renameCraft() {return suite.equals("naming-craft");}
-    boolean extended() {return !suite.equals("basic") && !suite.equals("maintenance") && !supplyTest() && !drops() && !naming() && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash() && !efficiency() && !mixedStorage();}
+    boolean extended() {return !suite.equals("basic") && !suite.equals("maintenance") && !supplyTest() && !drops() && !naming() && !gates() && !routes() && !pickupCase() && !colors() && !batches() && !high() && !meal() && !fullStash() && !efficiency() && !mixedStorage() && !packing() && !packingRecovery() && !stationPacking() && !stationCraft();}
     static final P anvil=p(4,-2),xp=p(1,2),spare=p(3,2),extra=p(0,-2);
     static final String firstName="minecraft:cobblestone|第一批",secondName="minecraft:cobblestone|第二批";
     volatile boolean broken;
@@ -552,6 +557,353 @@ public final class Integration implements ClientModInitializer {
         require(dst.countItem(Items.SHULKER_BOX)==slot+1 && pulses==slot+1,"exactly one machine ejection per efficiency order");
         require(Slots.counts(Slots.contents(dst.getItem(slot))).equals(expected),"server storage contains "+expected);
     }
+
+    static final P packingFirst=p(1,-2),packingSecond=p(4,-2),packingGlass=p(7,-2),packingGlassExtra=p(9,-2);
+    static final String packingStone="minecraft:stone",packingIron="minecraft:iron_block",
+            packingCobble="minecraft:cobblestone",packingGlassId="minecraft:glass";
+    static final int packingUnit=27*64;
+    static final Map<String,Integer> packingLoose=Map.of(packingCobble,193,packingStone,7);
+    static final Map<String,Integer> packingTotal=Map.of(packingCobble,193,packingStone,packingUnit+7,
+            packingIron,3*packingUnit);
+    final List<Map<String,Integer>> packingTrips=new ArrayList<>();
+    Fulfill.Stage packingPrevious;
+    int packingLooseLoads;
+    SettingsPage packingTitleSettings;
+
+    static ItemStack packingPersonal(int slot) {
+        if (slot==9) return new ItemStack(Items.COBBLESTONE,12);
+        if (slot==8 || slot==10 || slot==11 || slot==12) return ItemStack.EMPTY;
+        return new ItemStack(Items.DIRT,3);
+    }
+    static ItemStack packingCase(Item box,Item contents) {
+        var stack=new ItemStack(box);
+        var full=new ItemStack(contents,contents.getDefaultMaxStackSize());
+        stack.set(DataComponents.CONTAINER,ItemContainerContents.fromItems(Collections.nCopies(27,full)));
+        return stack;
+    }
+    void packingFixture(ServerLevel w) {
+        set(w,packingFirst,Blocks.CHEST);
+        set(w,packingSecond,Blocks.CHEST);
+        at(w,packingFirst).setItem(0,packingCase(Items.DYED_SHULKER_BOX.blue(),Items.STONE));
+        for (int i=0;i<3;i++) at(w,packingSecond).setItem(i,packingCase(Items.DYED_SHULKER_BOX.red(),Items.IRON_BLOCK));
+        fill(w,source,Items.COBBLESTONE,193);
+        fill(w,stone,Items.STONE,7);
+        set(w,packingGlass,Blocks.BARREL);fill(w,packingGlass,Items.GLASS,packingUnit);
+        set(w,packingGlassExtra,Blocks.BARREL);fill(w,packingGlassExtra,Items.GLASS,64);
+        var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+        inv.setSelectedSlot(0);
+        for (int i=0;i<36;i++) inv.setItem(i,packingPersonal(i));
+    }
+    void packingThemes(SettingsPage settings) {
+        var db=AutoStock.db;
+        var initial=db.cfg.theme;
+        var themes=Theme.values();
+        require(themes.length==6,"six interface themes");
+        for (int offset=1;offset<=themes.length;offset++)
+            choosePackingTheme(settings,themes[(initial.ordinal()+offset)%themes.length]);
+        choosePackingTheme(settings,Theme.DEFAULT);
+        choosePackingTheme(settings,initial);
+    }
+    void choosePackingTheme(SettingsPage settings,Theme theme) {
+        mc.gui.setScreen(settings);
+        clickButton(settings,"界面风格");
+        require(mc.gui.screen() instanceof ThemePage,"theme page opened");
+        var db=AutoStock.db;
+        if (db.cfg.theme!=theme) clickButton((ThemePage)mc.gui.screen(),theme.title);
+        require(db.cfg.theme==theme && new Data(db.base).cfg.theme==theme,"theme applied and reloaded: "+theme.title);
+    }
+    void packingTitle() {
+        var parent=mc.gui.screen();
+        packingTitleSettings=(SettingsPage)com.terraformersmc.modmenu.ModMenu.getConfigScreen("autostock",parent);
+        packingThemes(packingTitleSettings);
+        mc.gui.setScreen(packingTitleSettings);
+        clickButton(packingTitleSettings,"界面风格");
+        stage=93;tick=0;
+    }
+    void packingTitlePreview() {
+        if (tick<8) return;
+        shot("packing-theme-preview");
+        mc.gui.setScreen(packingTitleSettings);
+        packingTitleSettings.onClose();
+        require(mc.gui.screen() instanceof TitleScreen,"theme settings return to title");
+        stage=0;tick=0;
+    }
+    void startPacking() {
+        var dashboard=new Dashboard();
+        mc.gui.setScreen(dashboard);
+        clickButton(dashboard,"设置");
+        packingThemes((SettingsPage)mc.gui.screen());
+        registerPackingStock();
+        efficiencyStart(List.of(new Rules.Request(packingStone,packingUnit+7),
+                new Rules.Request(packingCobble,193),new Rules.Request(packingIron,3*packingUnit)),
+                "全部 · packing-freight.litematic");
+        stage=90;tick=0;
+    }
+    void registerPackingStock() {
+        var db=AutoStock.db;
+        var wh=db.world.depot;
+        wh.areas.clear();
+        wh.register(new Area(Mode.STORE,storage,storage));
+        wh.register(new Area(Mode.NORMAL,source,stone));
+        wh.register(new Area(Mode.NORMAL,packingGlass,packingGlassExtra));
+        for (var pos:List.of(packingFirst,packingSecond)) wh.register(new Area(Mode.BULK,pos,pos));
+        wh.set(new Shelf(new Node(packingFirst,null),Mode.BULK,packingStone,packingUnit,false,"",true));
+        wh.set(new Shelf(new Node(packingSecond,null),Mode.BULK,packingIron,3*packingUnit,false,"",true));
+        efficiencyStock(new Node(source,null),Items.COBBLESTONE,193);
+        efficiencyStock(new Node(stone,null),Items.STONE,7);
+        wh.record(new ScanTarget(new Node(packingGlass,null),Mode.NORMAL),Map.of(packingGlassId,packingUnit),false,true);
+        wh.record(new ScanTarget(new Node(packingGlassExtra,null),Mode.NORMAL),Map.of(packingGlassId,64),false,true);
+        db.cfg.mixedStorage=true;
+        db.cfg.autoPack=true;
+        db.cfg.smartRoute=packing();
+        db.save();
+    }
+    int packingRecoveryRefill;
+    boolean packingRecoveryWaited,packingRecovered;
+    void startPackingRecovery() {
+        registerPackingStock();
+        var cfg=AutoStock.db.cfg;
+        packingRecoveryRefill=cfg.refillMillis;
+        cfg.refillMillis=300;
+        efficiencyStart(List.of(new Rules.Request(packingStone,packingUnit+7),
+                new Rules.Request(packingIron,packingUnit),new Rules.Request(packingCobble,193)),
+                "全部 · packing-recovery.litematic");
+        stage=95;tick=0;
+    }
+    void packingRecoveryOrder() {
+        var f=(Fulfill)AutoStock.task;
+        if (f.status.contains("等待大宗箱补满盒")) packingRecoveryWaited=true;
+        if (f.paused && !packingRecovered) {
+            AutoStock.db.cfg.refillMillis=packingRecoveryRefill;
+            require(packingRecoveryWaited && f.stage==Fulfill.Stage.FREIGHT &&
+                    f.reason.contains("大宗满盒暂不可用"),"second freight source timed out");
+            require(f.order.transit.equals(Map.of(packingStone,packingUnit)) &&
+                    f.order.obtained.equals(f.order.transit) && f.order.boxes.isEmpty() && f.freight.load().size()==1 &&
+                    f.freight.load().entrySet().stream().allMatch(e->packingStone.equals(e.getValue()) &&
+                            packingStone.equals(Slots.fullCase(f.cargo.inv.getItem(e.getKey())))),
+                    "one verified stone case remains in transit when iron runs out");
+            f.forceResume();
+            require(!f.paused,"forced resume accepted the verified freight");
+            packingRecovered=true;
+            return;
+        }
+        if (!f.finished && serverTask==null) runServer(this::machine);
+        task();
+        if (!f.finished || serverTask!=null) return;
+        var expected=Map.of(packingStone,packingUnit+7,packingCobble,193);
+        require(packingRecovered && f.order.issues.keySet().equals(Set.of(packingIron)) &&
+                f.order.toStore()==packingUnit && f.order.stored.equals(expected) && f.order.obtained.equals(expected) &&
+                f.order.crafted.isEmpty() && f.order.transit.isEmpty() && f.freight.load().isEmpty() &&
+                f.cargo.sealed.isEmpty() && f.order.boxes.size()==2 &&
+                f.order.boxes.getFirst().manifest().equals(Map.of(packingStone,packingUnit)) &&
+                f.order.boxes.getLast().manifest().equals(packingLoose),
+                "only missing iron skipped; verified case and loose stock delivered once");
+        runServer(w->{
+            var dst=at(w,storage);
+            require(pulses==1 && dst.countItem(Items.DYED_SHULKER_BOX.blue())==1 &&
+                    dst.countItem(Items.SHULKER_BOX)==1,"one direct case and one machine box in storage");
+            require(at(w,packingFirst).isEmpty() && at(w,packingSecond).isEmpty() &&
+                    at(w,source).isEmpty() && at(w,stone).isEmpty(),"verified case and loose fixture stock withdrawn");
+            verifyPackingBoxes(dst,f.order.boxes);
+            verifyPackingInventory(w);
+        });
+        stage=11;tick=0;
+    }
+    void packingOrder() {
+        if (stage==91) {
+            if (serverTask!=null) return;
+            packingPrevious=null;
+            efficiencyStart(List.of(new Rules.Request(packingGlassId,packingUnit+64)),
+                    "全部 · packing-full.litematic");
+            next();return;
+        }
+        var f=(Fulfill)AutoStock.task;
+        if (!f.finished && serverTask==null) runServer(this::machine);
+        if (stage==90 && f.stage==Fulfill.Stage.STORE && packingPrevious==Fulfill.Stage.FREIGHT) {
+            var aboard=new LinkedHashMap<String,Integer>();
+            for (int i=0;i<36;i++) {
+                var id=Slots.fullCase(f.cargo.inv.getItem(i));
+                if (!id.isEmpty()) Rules.add(aboard,id,1);
+            }
+            var expected=packingTrips.isEmpty()?Map.of(packingStone,1,packingIron,2):Map.of(packingIron,1);
+            require(aboard.equals(expected),"full cases carried together before storage: "+aboard);
+            require(f.cargo.free()==4-aboard.values().stream().mapToInt(Integer::intValue).sum() &&
+                    pulses==0 && !f.order.obtained.containsKey(packingCobble) &&
+                    f.order.obtained.getOrDefault(packingStone,0)==packingUnit,
+                    "freight precedes loose withdrawals and keeps a free working slot");
+            packingTrips.add(Map.copyOf(aboard));
+        }
+        if (stage==90 && f.stage==Fulfill.Stage.LOAD && packingPrevious!=Fulfill.Stage.LOAD) packingLooseLoads++;
+        packingPrevious=f.stage;
+        task();
+        if (!f.finished || serverTask!=null) return;
+        if (stage==90) {
+            require(packingTrips.size()==2 && packingLooseLoads>=2,"two freight trips followed by multiple loose loads");
+            require(f.order.stored.equals(packingTotal) && f.order.toStore()==0 && f.order.crafted.isEmpty() &&
+                    f.order.boxes.size()==5 && f.order.boxes.getLast().manifest().equals(packingLoose),
+                    "four intact cases and one combined loose box accounted for");
+            runServer(w->{
+                var dst=at(w,storage);
+                require(dst.countItem(Items.DYED_SHULKER_BOX.blue())==1 &&
+                        dst.countItem(Items.DYED_SHULKER_BOX.red())==3 &&
+                        dst.countItem(Items.SHULKER_BOX)==1 && pulses==1,"only the loose box used the machine");
+                require(at(w,packingFirst).isEmpty() && at(w,packingSecond).isEmpty() &&
+                        at(w,source).isEmpty() && at(w,stone).isEmpty(),"all requested fixture stock withdrawn");
+                verifyPackingBoxes(dst,f.order.boxes);
+                verifyPackingInventory(w);
+            });
+            next();return;
+        }
+        require(f.order.stored.equals(Map.of(packingGlassId,packingUnit+64)) && f.order.toStore()==0 &&
+                f.order.crafted.isEmpty() && f.order.boxes.size()==2,"28 stacks fit in two boxes");
+        runServer(w->{
+            var dst=at(w,storage);
+            var first=f.order.boxes.getFirst();
+            var last=f.order.boxes.getLast();
+            require(first.manifest().equals(Map.of(packingGlassId,packingUnit)) &&
+                    packingGlassId.equals(Slots.fullCase(dst.getItem(first.slot()))) &&
+                    last.manifest().equals(Map.of(packingGlassId,64)),"first glass box has 27 full stacks; tail has one");
+            require(pulses==3 && dst.countItem(Items.SHULKER_BOX)==3,"one pulse per machine box");
+            verifyPackingBoxes(dst,f.order.boxes);
+            verifyPackingInventory(w);
+        });
+        stage=11;tick=0;
+    }
+    void verifyPackingBoxes(Container dst,List<Order.Stored> receipts) {
+        for (var receipt:receipts) {
+            var stack=dst.getItem(receipt.slot());
+            require(receipt.p().equals(storage) && Catalog.box(stack) &&
+                    Slots.counts(Slots.contents(stack)).equals(receipt.manifest()),
+                    "server box matches receipt at slot "+receipt.slot());
+        }
+    }
+    void verifyPackingInventory(ServerLevel w) {
+        var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+        for (int i=0;i<36;i++) if (!ItemStack.matches(inv.getItem(i),packingPersonal(i)))
+            throw new AssertionError("packing changed personal inventory slot "+i+": "+inv.getItem(i));
+        require(inv.getSelectedSlot()==0,"personal stacks, selected slot and all four free slots restored");
+    }
+
+    static final P stationPackingInput1=p(5,-2),stationPackingInput2=p(7,-2),stationPackingOutput=p(11,-2);
+    static final P stationPackingBox1=p(7,2),stationPackingBox2=p(8,2);
+    static final P stationCraftTable=p(9,-2),stationCraftOak=p(1,2),stationCraftBirch=p(3,2);
+    static final P stationMixedManualBox=p(17,2),stationMixedManualNote=p(18,2);
+    static final int stationPackingCount=3*64+1;
+    static final String stationOakPlanks="minecraft:oak_planks",stationBirchPlanks="minecraft:birch_planks";
+    final Set<String> stationCraftOnTable=new LinkedHashSet<>();
+    boolean stationMixedGlassFirst;
+    int stationPackingLoads;
+    void stationPackingFixture(ServerLevel w) {
+        fill(w,source,Items.GLASS,stationCraft()?1:stationPackingCount);
+        for (var pos:List.of(stationPackingInput1,stationPackingInput2,stationPackingOutput)) set(w,pos,Blocks.CHEST);
+        for (var pos:List.of(stationPackingBox1,stationPackingBox2)) set(w,pos,Blocks.SHULKER_BOX);
+        if (stationCraft()) {
+            set(w,stationCraftTable,Blocks.CRAFTING_TABLE);
+            set(w,stationCraftOak,Blocks.BARREL);fill(w,stationCraftOak,Items.OAK_LOG,8);
+            set(w,stationCraftBirch,Blocks.BARREL);fill(w,stationCraftBirch,Items.BIRCH_LOG,8);
+        }
+        if (stationMixed()) {
+            set(w,stationMixedManualBox,Blocks.SHULKER_BOX);
+            set(w,stationMixedManualNote,Blocks.NOTE_BLOCK);
+        }
+        var inv=w.getServer().getPlayerList().getPlayers().getFirst().getInventory();
+        inv.setSelectedSlot(0);
+        for (int i=0;i<36;i++) inv.setItem(i,packingPersonal(i));
+    }
+    void startStationPacking() {
+        registerPackingStation();
+        efficiencyStock(new Node(source,null),Items.GLASS,stationPackingCount);
+        AutoStock.db.save();
+        efficiencyStart(List.of(new Rules.Request(packingGlassId,stationPackingCount)),
+                "全部 · station-packing.litematic");
+        stage=94;tick=0;
+    }
+    void registerPackingStation() {
+        var db=AutoStock.db;
+        var wh=db.world.depot;
+        wh.machines.clear();wh.tables.clear();wh.cutters.clear();
+        wh.areas.removeIf(a->a.mode()==Mode.STORE);
+        wh.register(new Area(Mode.STORE,storage,storage));
+        var site=wh.station;
+        site.stand=p(10,0);
+        site.box1=stationPackingBox1;site.box2=stationPackingBox2;site.box3=box;
+        site.note=note;site.table=stationCraft()?stationCraftTable:craft;site.cutter=cutter;
+        site.input1=new Node(stationPackingInput1,null);site.input2=new Node(stationPackingInput2,null);
+        site.output=new Node(stationPackingOutput,null);
+        require(site.complete() && wh.machines.isEmpty(),"only a complete crafting station is registered for packing");
+        db.cfg.autoPack=true;db.cfg.useStation=true;
+    }
+    void startStationCraft() {
+        registerPackingStation();
+        var db=AutoStock.db;
+        if (stationMixed()) db.world.depot.register(new Machine(stationMixedManualBox,stationMixedManualNote));
+        db.cfg.stationBoxes=0;
+        db.cfg.smartRoute=false;
+        efficiencyStock(new Node(stationCraftOak,null),Items.OAK_LOG,8);
+        efficiencyStock(new Node(stationCraftBirch,null),Items.BIRCH_LOG,8);
+        efficiencyStock(new Node(source,null),Items.GLASS,1);
+        db.save();
+        var glass=new Rules.Request(packingGlassId,1);
+        var oak=new Rules.Request(stationOakPlanks,32);
+        var birch=new Rules.Request(stationBirchPlanks,32);
+        efficiencyStart(stationMixed()?List.of(glass,oak,birch):List.of(oak,birch,glass),"全部 · "+suite+".litematic");
+        stage=96;tick=0;
+    }
+    void stationCraftOrder() {
+        var f=(Fulfill)AutoStock.task;
+        if (!f.finished && serverTask==null) runServer(this::machine);
+        if (stationMixed() && !stationMixedGlassFirst && !f.order.obtained.isEmpty()) {
+            require(f.order.obtained.equals(Map.of(packingGlassId,1)),"glass is withdrawn before either crafting material");
+            stationMixedGlassFirst=true;
+        }
+        if (f.stage==Fulfill.Stage.CRAFT && f.menu instanceof net.minecraft.world.inventory.CraftingMenu &&
+                stationCraftOnTable.add(f.product))
+            require(f.line.active() && f.position().equals(stationCraftTable.toString()),
+                    "active station plan crafts at its fixed workbench: "+f.product);
+        task();
+        if (!f.finished || serverTask!=null) return;
+        var crafted=Map.of(stationOakPlanks,32,stationBirchPlanks,32);
+        var expected=Rules.sum(crafted,Map.of(packingGlassId,1));
+        require(stationCraftOnTable.equals(crafted.keySet()) && f.order.crafted.equals(crafted) &&
+                f.order.notes.stream().filter(n->n.startsWith("合成站 · ")).count()==2 &&
+                f.order.obtained.equals(Map.of("minecraft:oak_log",8,"minecraft:birch_log",8,packingGlassId,1)),
+                "two station plans craft both plank types from the exact logs");
+        require(f.order.toStore()==0 && f.order.stored.equals(expected) && f.order.boxes.size()==1,
+                "both station products and ordinary stock share the same tail box");
+        runServer(w->{
+            require(pulses==1 && at(w,stationPackingOutput).isEmpty() && at(w,box).isEmpty() &&
+                    at(w,stationCraftOak).isEmpty() && at(w,stationCraftBirch).isEmpty() && at(w,source).isEmpty(),
+                    "one ejection and exact physical ingredients and stock withdrawn");
+            require(at(w,storage).countItem(Items.SHULKER_BOX)==1,"one station box in storage");
+            if (stationMixed()) require(stationMixedGlassFirst && at(w,stationMixedManualBox).isEmpty() &&
+                    w.getBlockState(stationMixedManualNote.pos()).getValue(NoteBlock.NOTE)==0,
+                    "glass was collected first and the manual packer was unused");
+            verifyPackingBoxes(at(w,storage),f.order.boxes);
+            verifyPackingInventory(w);
+        });
+        stage=11;tick=0;
+    }
+    void stationPackingOrder() {
+        var f=(Fulfill)AutoStock.task;
+        if (!f.finished && serverTask==null) runServer(this::machine);
+        if (f.stage==Fulfill.Stage.LOAD && packingPrevious!=Fulfill.Stage.LOAD) stationPackingLoads++;
+        packingPrevious=f.stage;
+        task();
+        if (!f.finished || serverTask!=null) return;
+        var expected=Map.of(packingGlassId,stationPackingCount);
+        require(stationPackingLoads>=2 && f.order.obtained.equals(expected) && f.order.crafted.isEmpty() &&
+                f.order.toStore()==0 && f.order.stored.equals(expected) && f.order.boxes.size()==1,
+                "multiple loads of existing stock are delivered in one station box");
+        runServer(w->{
+            require(pulses==1 && at(w,stationPackingOutput).isEmpty() && at(w,box).isEmpty() &&
+                    at(w,source).isEmpty(),"one station ejection collected and all requested stock withdrawn");
+            var dst=at(w,storage);
+            require(dst.countItem(Items.SHULKER_BOX)==1,"exactly one station box in storage");
+            verifyPackingBoxes(dst,f.order.boxes);
+            verifyPackingInventory(w);
+        });
+        stage=11;tick=0;
+    }
     static final P mixedSecond=p(1,2),mixedFar=p(19,2);
     static final Area mixedArea=new Area(Mode.NORMAL,source,mixedSecond);
     static final String mixedTear="minecraft:ghast_tear",mixedRod="minecraft:blaze_rod",
@@ -919,6 +1271,9 @@ public final class Integration implements ClientModInitializer {
             wornBoots(w,true);
         }
         if (efficiency()) efficiencyFixture(w);
+        if (packing() || packingRecovery()) packingFixture(w);
+        if (packingRecovery()) at(w,packingSecond).clearContent();
+        if (stationPacking() || stationCraft()) stationPackingFixture(w);
         if (stockCheck()) stockFixture(w);
         if (mixedStorage()) mixedFixture(w);
         if (grounded()) pl.connection.teleport(2.1,Y,1.9,0f,0f);
@@ -929,6 +1284,8 @@ public final class Integration implements ClientModInitializer {
         initialized=true;
     }
     void machine(ServerLevel w) {
+        if (stationMixed() && w.getBlockState(stationMixedManualNote.pos()).getValue(NoteBlock.NOTE)!=0)
+            throw new AssertionError("the manual packer ejected instead of the station");
         if (supplyTest() || restockBox()) {
             var player=w.getServer().getPlayerList().getPlayers().getFirst();
             var c=at(w,source);
@@ -1062,6 +1419,13 @@ public final class Integration implements ClientModInitializer {
         ItemStack output=new ItemStack(Items.SHULKER_BOX);
         output.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(stacks));
         c.clearContent();w.removeBlock(box.pos(),false);
+        if (stationPacking() || stationCraft()) {
+            var target=at(w,stationPackingOutput);
+            require(target.isEmpty(),"station ejection output has space");
+            target.setItem(0,output);target.setChanged();
+            set(w,box,Blocks.SHULKER_BOX);
+            return;
+        }
         ItemEntity drop=new ItemEntity(w,10.5,Y+0.22,0.5,output);
         drop.setDeltaMovement(0,0,0);drop.setPickUpDelay(5);w.addFreshEntity(drop);
         set(w,box,Blocks.SHULKER_BOX);
@@ -1882,6 +2246,7 @@ public final class Integration implements ClientModInitializer {
                     if (!mc.isGameLoadFinished() || !(mc.gui.screen() instanceof TitleScreen) || mc.gui.overlay()!=null) return;
                     mc.options.pauseOnLostFocus=false;
                     if (suite.equals("maintenance")) titleSettings();
+                    if (packing() && packingTitleSettings==null) {packingTitle();return;}
                     String name="StockCheck"+System.currentTimeMillis();
                     var settings=new LevelSettings(name,GameType.SURVIVAL,
                             new LevelSettings.DifficultySettings(meal()?Difficulty.NORMAL:Difficulty.PEACEFUL,false,false),true,WorldDataConfiguration.DEFAULT);
@@ -1912,6 +2277,10 @@ public final class Integration implements ClientModInitializer {
                     }
                     setup();
                     if (efficiency()) {startEfficiency();return;}
+                    if (packing()) {startPacking();return;}
+                    if (packingRecovery()) {startPackingRecovery();return;}
+                    if (stationPacking()) {startStationPacking();return;}
+                    if (stationCraft()) {startStationCraft();return;}
                     if (stockCheck()) {startStockCheck();return;}
                     if (mixedStorage()) {startMixedStorage();return;}
                     if (suite.equals("maintenance")) {startMaintenance();return;}
@@ -1951,6 +2320,11 @@ public final class Integration implements ClientModInitializer {
                 case 73,74,75,76,77 -> efficiencyOrder();
                 case 78,79,80,81 -> stockOrder();
                 case 82,83,84,85,86,87,88,89 -> mixedStorageOrder();
+                case 90,91,92 -> packingOrder();
+                case 93 -> packingTitlePreview();
+                case 94 -> stationPackingOrder();
+                case 95 -> packingRecoveryOrder();
+                case 96 -> stationCraftOrder();
                 case 40 -> {
                     if (tick>320) throw new AssertionError("sprint route timeout "+mc.player.position());
                     var target=leg==0?p(20,0):p(0,0);

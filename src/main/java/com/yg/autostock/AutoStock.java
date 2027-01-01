@@ -74,16 +74,17 @@ public final class AutoStock implements ClientModInitializer {
             });
             ScreenEvents.afterExtract(screen).register((s,g,x,y,pt)->{
                 if (!active() || !task.ownsScreen()) return;
-                g.fill(4,4,s.width-4,23,0xf017242b);
-                g.fill(s.width-58,4,s.width-4,23,task.paused?0xff217667:0xff80512a);
-                g.centeredText(mc.font,task.paused?"继续":"暂停",s.width-31,9,0xffffffff);
+                var theme=Theme.current();
+                g.fill(4,4,s.width-4,23,theme.panel);
+                g.fill(s.width-58,4,s.width-4,23,task.paused?theme.successBg:theme.warningBg);
+                g.centeredText(mc.font,task.paused?"继续":"暂停",s.width-31,9,theme.text);
                 boolean recover=task.paused && task instanceof Fulfill;
                 if (recover) {
-                    g.fill(s.width-125,4,s.width-61,23,0xff80512a);
-                    g.centeredText(mc.font,"强行继续",s.width-93,9,0xffffffff);
+                    g.fill(s.width-125,4,s.width-61,23,theme.warningBg);
+                    g.centeredText(mc.font,"强行继续",s.width-93,9,theme.gold);
                 }
                 String line=task.paused?"已暂停 · "+task.reason:task.info();
-                g.text(mc.font,mc.font.plainSubstrByWidth(line,s.width-(recover?138:74)),9,9,0xffdcf7ed);
+                g.text(mc.font,mc.font.plainSubstrByWidth(line,s.width-(recover?138:74)),9,9,task.paused?theme.gold:theme.text);
             });
         });
         LOG.info("AutoStock 自动备货已加载 · Minecraft 26.3");

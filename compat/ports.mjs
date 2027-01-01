@@ -12,6 +12,7 @@ export function adapt(s,v,file,hooks){
   s=s.replace('WorldPresets::createTestWorldDimensions','WorldPresets::createFlatWorldDimensions')
     .replaceAll('Blocks.CARPET.red()','Blocks.RED_CARPET')
     .replaceAll('Items.DYED_SHULKER_BOX.blue()','Items.BLUE_SHULKER_BOX')
+    .replaceAll('Items.DYED_SHULKER_BOX.red()','Items.RED_SHULKER_BOX')
     .replaceAll('mc.gameRenderer.mainRenderTarget()','mc.getMainRenderTarget()');
   if(v==='26.1')return s;
   if(v!=='1.21.11')throw Error(v);
@@ -21,6 +22,7 @@ export function adapt(s,v,file,hooks){
     s=s.replace('trySwitchToEffectiveTool(Lnet/minecraft/core/BlockPos;)V','trySwitchToEffectiveTool(Lnet/minecraft/class_2338;)V');
   }
   s=s.replaceAll('GuiGraphicsExtractor','GuiGraphics').replaceAll('extractRenderState(','render(')
+    .replaceAll('void extractContents(','void renderContents(')
     .replaceAll('ScreenEvents.afterExtract','ScreenEvents.afterRender')
     .replaceAll('g.centeredText(','g.drawCenteredString(').replace(/\bg\.text\(/g,'g.drawString(')
     .replace(/\bg\.item\(/g,'g.renderItem(').replaceAll('g.outline(','g.renderOutline(')

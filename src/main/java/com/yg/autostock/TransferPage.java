@@ -27,19 +27,19 @@ final class TransferPage extends Page {
         label(13,t,w-28,"普通 "+target.stocked().filter(s->s.mode()==Mode.NORMAL).count()+
                 "   大宗散料 "+target.stocked().filter(s->s.mode()==Mode.BULK && !s.cases()).count()+
                 "   满盒箱 "+target.stocked().filter(Shelf::cases).count()+
-                (target.station.complete()?"   合成站已登记":""),WHITE);
+                (target.station.complete()?"   合成站已登记":""),theme.text);
         label(13,t+13,w-28,"工作台 "+target.tables.size()+"   切石机 "+target.cutters.size()+
                 "   铁砧 "+target.anvils.size()+"   食物点 "+target.food.size()+"   附魔之瓶 "+target.bottles.size()+
-                "   储存区 "+target.areas.stream().filter(a->a.mode()==Mode.STORE).count(),SUB);
+                "   储存区 "+target.areas.stream().filter(a->a.mode()==Mode.STORE).count(),theme.sub);
         label(13,t+26,w-28,"手动打包机 "+target.machines.size()+
-                "   道路 "+target.areas.stream().filter(a->a.mode()==Mode.ROAD).count(),SUB);
+                "   道路 "+target.areas.stream().filter(a->a.mode()==Mode.ROAD).count(),theme.sub);
     }
     @Override void build() {
         if (pending!=null) {
-            label(10,35,w-20,Path.of(field).getFileName().toString(),TEAL);
-            tile(8,51,w-16,56,TILE);label(13,56,"当前仓库",SUB);summary(69,wh);
-            tile(8,111,w-16,56,TILE);label(13,116,"导入后",TEAL);summary(129,pending.warehouse());
-            label(10,175,w-20,pending.dimension()+"  ·  "+(pending.settings()==null?"仅仓库":rules?"仓库和备货规则":"保留本机规则"),GOLD);
+            label(10,35,w-20,Path.of(field).getFileName().toString(),theme.accent);
+            tile(8,51,w-16,56,theme.tile);label(13,56,"当前仓库",theme.sub);summary(69,wh);
+            tile(8,111,w-16,56,theme.tile);label(13,116,"导入后",theme.accent);summary(129,pending.warehouse());
+            label(10,175,w-20,pending.dimension()+"  ·  "+(pending.settings()==null?"仅仓库":rules?"仓库和备货规则":"保留本机规则"),theme.gold);
             btn(9,b,83,"取消",this::onClose);
             btn(w-148,b,139,"备份并替换当前仓库",()->{
                 var backup=Transfer.install(db,pending,rules);
@@ -70,7 +70,7 @@ final class TransferPage extends Page {
                     .sorted(Comparator.reverseOrder()).toList();
         } catch (java.io.IOException e) {warning="无法读取交接目录";}
         range(files.size(),(b-105)/22);
-        label(10,86,(backups?"自动备份":"交接文件")+"  ·  "+files.size(),TEAL);
+        label(10,86,(backups?"自动备份":"交接文件")+"  ·  "+files.size(),theme.accent);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             Path file=files.get(i);
             btn(9,102+22*(i%rows),w-18,file.getFileName().toString(),()->load(file));

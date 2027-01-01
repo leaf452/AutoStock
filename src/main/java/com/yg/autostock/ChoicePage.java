@@ -35,11 +35,11 @@ final class ChoicePage extends Page {
             button(left,55,wide,18,tab.title,()->{
                 category=tab;scroll.offset=0;refresh();
             }).active=tab!=category;
-            if (tab==category) tile(left,73,wide,2,TEAL);
+            if (tab==category) tile(left,73,wide,2,theme.accent);
             left+=wide+2;
         }
         int split=(w-126)/2;
-        label(12,80,"成品",SUB);label(split+15,80,"首选原料",SUB);label(w-114,80,"合成方式",SUB);
+        label(12,80,"成品",theme.sub);label(split+15,80,"首选原料",theme.sub);label(w-114,80,"合成方式",theme.sub);
         filter();
     }
     private boolean match(String id,String key) {
@@ -91,29 +91,29 @@ final class ChoicePage extends Page {
     @Override public boolean mouseDragged(MouseButtonEvent e,double dx,double dy) {return scroll.drag(e)||super.mouseDragged(e,dx,dy);}
     @Override public boolean mouseReleased(MouseButtonEvent e) {return scroll.release()||super.mouseReleased(e);}
     @Override void paint(GuiGraphicsExtractor g,int mx,int my) {
-        scroll.paint(g);
+        scroll.paint(g,theme);
         int split=(w-126)/2,hover=at(mx,my);
-        if(results.isEmpty()) g.text(font,"没有匹配的多解配方",x+12,y+TOP+8,SUB);
+        if(results.isEmpty()) g.text(font,"没有匹配的多解配方",x+12,y+TOP+8,theme.sub);
         for(int i=scroll.offset;i<Math.min(results.size(),scroll.offset+scroll.visible);i++) {
             var e=results.get(i);var pref=e.shared(db.cfg.choices);
             int top=y+TOP+(i-scroll.offset)*ROW;
-            g.fill(x+8,top,x+w-19,top+ROW-1,i==hover?0xff435e62:i%2==0?TILE:DARK);
+            g.fill(x+8,top,x+w-19,top+ROW-1,i==hover?theme.hover:i%2==0?theme.tile:theme.dark);
             g.item(Catalog.stack(e.id),x+10,top+3);
-            g.text(font,fit(e.title(),split-24),x+30,top+7,WHITE);
-            g.text(font,"›",x+split+6,top+7,SUB);
+            g.text(font,fit(e.title(),split-24),x+30,top+7,theme.text);
+            g.text(font,"›",x+split+6,top+7,theme.sub);
             String material=pref!=null?pref.item():e instanceof MaterialGroup group?group.commonMaterial(db.cfg.choices):null;
             boolean off=material!=null && material.isEmpty();
-            if (off) g.text(font,"仅取现货",x+split+14,top+7,RED);
+            if (off) g.text(font,"仅取现货",x+split+14,top+7,theme.red);
             else if (material!=null) {
                 g.item(Catalog.stack(Choices.iconId(material)),x+split+14,top+3);
-                g.text(font,fit(e.label(material),split-25),x+split+33,top+7,TEAL);
-            } else g.text(font,e instanceof MaterialGroup?"分项设置":"分色设置",x+split+14,top+7,GOLD);
+                g.text(font,fit(e.label(material),split-25),x+split+33,top+7,theme.accent);
+            } else g.text(font,e instanceof MaterialGroup?"分项设置":"分色设置",x+split+14,top+7,theme.gold);
             String status=off?"不合成":pref==null?"分项设置":
                     pref.blocked().isEmpty()?"自动替换":"禁用 "+pref.blocked().size();
-            g.fill(x+w-117,top+2,x+w-61,top+20,off?0xff733d3e:pref==null?0xff79512d:0xff296555);
-            g.centeredText(font,status,x+w-89,top+7,WHITE);
+            g.fill(x+w-117,top+2,x+w-61,top+20,off?theme.errorBg:pref==null?theme.warningBg:theme.successBg);
+            g.centeredText(font,status,x+w-89,top+7,theme.text);
             boolean custom=e.custom(db.cfg.choices);
-            g.centeredText(font,custom?"重置":"默认",x+w-39,top+7,custom?GOLD:SUB);
+            g.centeredText(font,custom?"重置":"默认",x+w-39,top+7,custom?theme.gold:theme.sub);
             if (i==hover) tip(g,mx,my,(e.grouped()?"":e.category().title+" · ")+e.title()+" · "+e.options.size()+" 种候选",
                     (off?"§c仅取现货":pref==null?"§6分别设置":"§b"+e.label(pref.item()))+"  §7"+
                             (e instanceof MaterialGroup?e.members.size()+" 种制品":"默认 "+e.label(e.preferred)),

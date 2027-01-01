@@ -180,11 +180,11 @@ final class OptionsPage extends Page {
         int end=Math.min(total,(page+1)*rows);
         for (int i=page*rows;i<end;i++) {
             int t=32+i%rows*22;
-            tile(8,t,w-16,20,TILE);
+            tile(8,t,w-16,20,theme.tile);
             var option=group.options.get(i);
             if (option instanceof Toggle item) {
                 boolean selected=switches.get(item);
-                label(15,t+6,item.name,WHITE);
+                label(15,t+6,item.name,theme.text);
                 var control=btn(w-90,t,79,selected?"§a已开启":"已关闭",()->{
                     switches.put(item,!selected);
                     refresh();
@@ -193,20 +193,20 @@ final class OptionsPage extends Page {
                 control.active=!locked();
                 rowTip(t,item.tip);
             } else if (option instanceof Amount item) {
-                label(15,t+6,item.name,WHITE);
+                label(15,t+6,item.name,theme.text);
                 input(w-114,t+1,68,values.get(item),item.name,16,v->{
                     values.put(item,v);
                     updateWarning();
                 }).setTooltip(Tooltip.create(Component.literal(item.tip+" "+item.bounds())));
-                label(w-39,t+6,item.unit,SUB);
+                label(w-39,t+6,item.unit,theme.sub);
                 rowTip(t,item.tip+" "+item.bounds());
             }
         }
         if (group==WAREHOUSE && b>112) {
             boolean connected=minecraft.level!=null && new ServuxQuery(minecraft.level).available();
             label(13,87,w-26,minecraft.level==null?"进入世界后检测 Servux 连接":
-                    connected?"Servux 已连接 · 服务器未返回库存时会自动开箱":"Servux 未连接 · 将沿用开箱查询",connected?TEAL:SUB);
-            label(13,102,w-26,"开启混放后请扫描普通货区，重新配对箱内物品。",SUB);
+                    connected?"Servux 已连接 · 服务器未返回库存时会自动开箱":"Servux 未连接 · 将沿用开箱查询",connected?theme.accent:theme.sub);
+            label(13,102,w-26,"开启混放后请扫描普通货区，重新配对箱内物品。",theme.sub);
         }
         if (pages()>1) pager(8,b);
         var reset=btn(w-152,b,73,"恢复默认",()->{

@@ -70,12 +70,17 @@ final class Surplus {
     boolean flush(boolean last) {
         if (parked.isEmpty()) {draining=false;return false;}
         if (!last && !draining && stacks()<27) return false;
+        if (parked.values().stream().noneMatch(this::canLoad)) {
+            // The next order line may still top up a partial stack.
+            if (f.ship.loaded()) return false;
+            f.pause("请检查暂存物品能否装盒，并留出取回余料和捡盒的空位");return true;
+        }
         draining=true;
-        if (parked.values().stream().noneMatch(s->f.ship.roomFor(s)>0)) {
-            if (f.ship.loaded()) f.stage=Stage.EJECT;
-            else f.pause("暂存物品无法装入潜影盒");
-        } else f.stage=Stage.RETRIEVE;
+        f.stage=Stage.RETRIEVE;
         return true;
+    }
+    private boolean canLoad(ItemStack stack) {
+        return f.cargo.room(stack)>0 && f.ship.roomAfterReady(f.cargo.key(stack),stack)>0;
     }
     int stacks() {
         var counts=new HashMap<net.minecraft.world.item.ItemStackTemplate,Integer>();
@@ -89,7 +94,7 @@ final class Surplus {
         if (target!=null) return true;
         var byDistance=Comparator.comparingDouble((Node n)->n.dist(f.mc.player.position()));
         if (!depositing) {
-            target=parked.entrySet().stream().filter(e->materials.isEmpty()?f.ship.roomFor(e.getValue())>0:
+            target=parked.entrySet().stream().filter(e->materials.isEmpty()?canLoad(e.getValue()):
                             materials.containsKey(f.cargo.key(e.getValue())))
                     .map(e->e.getKey().node).min(byDistance).orElse(null);
             if (target==null) {f.stage=Stage.PLAN;return false;}
@@ -171,7 +176,7 @@ final class Surplus {
             if (dst<0) continue;
             String id=f.cargo.key(stack);
             boolean reuse=!materials.isEmpty();
-            int room=reuse?materials.getOrDefault(id,0):f.ship.roomFor(stack)-f.ready.getOrDefault(id,0);
+            int room=reuse?materials.getOrDefault(id,0):f.ship.roomAfterReady(id,stack);
             int n=Math.min(room,Math.min(stack.getCount(),Slots.capacity(f.menu.getSlot(dst),stack)));
             if (n<=0) continue;
             int src=e.getKey().slot;

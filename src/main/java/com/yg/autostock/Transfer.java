@@ -113,6 +113,7 @@ final class Transfer {
             if (replace) {
                 db.cfg=incoming.settings();
                 db.cfg.autoUpdateCheck=settings.autoUpdateCheck;
+                db.cfg.theme=settings.theme;
                 db.cfg.custom=settings.custom;
                 db.cfg.renamed=settings.renamed;
                 db.settings();

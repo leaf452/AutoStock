@@ -165,11 +165,12 @@ final class Fulfill extends Task {
     }
     private Recovery recovery() {
         if (boots.active() || meal.active() || extras.running()) return Recovery.AUXILIARY;
-        if (stage==Stage.STORE || stage==Stage.VERIFY) return Recovery.DELIVERY;
+        if (stage==Stage.STORE || stage==Stage.VERIFY || freight.collectingDirect()) return Recovery.DELIVERY;
         if (line.active() || freight.busy()) return Recovery.STATION;
         if (fetch.box!=null) return Recovery.BOX;
         if (stage==Stage.LOAD || stage==Stage.EJECT || stage==Stage.PICKUP ||
-                stoppedInStep && stage==Stage.PLAN && !ready.isEmpty()) return Recovery.PACK;
+                stoppedInStep && stage==Stage.PLAN && !ready.isEmpty())
+            return line.parked()?Recovery.STATION:Recovery.PACK;
         if (stage==Stage.STASH || stage==Stage.RETRIEVE) return Recovery.SURPLUS;
         if (stoppedInStep && !product.isEmpty()) return Recovery.ITEM;
         return Recovery.RECOUNT;
@@ -187,12 +188,13 @@ final class Fulfill extends Task {
             if (take.getOrDefault(fetch.id,0)>0) blocked.put(fetch.id,"已跳过原料盒操作");
         }
         if (action==Recovery.STATION) {
-            if (line.active()) line.skip();
+            if (line.active() || line.parked()) line.skip();
             freight.skip();
             if (!order.transit.isEmpty()) order.skipGoods("在途整盒",order.transit);
             order.transit.clear();cargo.sealed.clear();
         }
         if (action==Recovery.DELIVERY) {
+            if (freight.collectingDirect()) freight.skipSource();
             // Other parcels from the same trip may also have disappeared.
             // Keep only verified ones in the queue for the next deposit.
             for (int i=cargo.sealed.nextSetBit(0);i>=0;i=cargo.sealed.nextSetBit(i+1)) {
@@ -296,10 +298,9 @@ final class Fulfill extends Task {
             case STASH, RETRIEVE -> surplus.run();
             case LOAD -> {
                 pickupOrder=null;
-                if (!line.active() && wh.machines.isEmpty()) line.packing();
-                else if (!line.active() || line.positioned()) ship.load();
+                if (line.preparePacking()) ship.load();
             }
-            case EJECT -> ship.eject();
+            case EJECT -> {if (line.preparePacking()) ship.eject();}
             case PICKUP -> ship.pickup();
             case STORE, VERIFY -> ship.store();
         }
@@ -423,18 +424,39 @@ final class Fulfill extends Task {
         checkpoint();
     }
     void deliverReady() {
-        if (ship.hasRoomForCargo()) stage=Stage.LOAD;
+        if (ship.hasRoomForCargo()) {
+            if (!ship.loaded() && !line.active() && (wh.machines.isEmpty() || shareStationBox())) line.beginPacking();
+            else stage=Stage.LOAD;
+        }
         else if (ship.loaded()) stage=Stage.EJECT;
         else pause("余料无法装入当前盒，请检查物品");
+    }
+    private boolean stationOrder(String item,int need,int unit,Planner planner,Map<String,Integer> available) {
+        int stock=Preview.CUSTOM.equals(order.source)?0:planner.usable(item);
+        return line.continuing(item) || StationPlan.large(need,unit,stock,
+                available.getOrDefault(item,0),db.cfg.stationBoxes);
+    }
+    // Choose the machine before the first item goes in. A partial manual box
+    // cannot be moved onto the station when a later line starts crafting.
+    private boolean shareStationBox() {
+        if (closing || !db.cfg.useStation || !wh.station.complete()) return false;
+        var planner=planner(surplus.available());
+        var available=unreserved();
+        for (String item:order.ticket.lines().keySet()) {
+            if (order.issues.containsKey(item) || !item.equals(ContainerList.base(item))) continue;
+            int need=order.need(item,ready);
+            if (need>0 && stationOrder(item,need,Freight.unit(item),planner,available) &&
+                    ship.roomAfterReady(item,Catalog.stack(item))>0) return true;
+        }
+        return false;
     }
     private List<P> packers() {
         if (ship.machine!=null) return List.of(ship.machine.box());
         var boxes=wh.machines.stream().filter(m->!ship.skipped.contains(m)).map(Machine::box).toList();
         return boxes.isEmpty() && wh.station.complete()?List.of(wh.station.stand):boxes;
     }
-    // Keep the route stable across the per-item planning ticks. Only reorder
-    // independent loose-stock lines. Renaming, freight and crafting keep their
-    // original positions and the report keeps the user's submitted order.
+    // After projection freight, reorder only independent loose-stock lines.
+    // Keep a stable route and the user's submitted order in the report.
     private Collection<String> itemsForTrip(Planner planner) {
         var items=order.ticket.lines().keySet();
         if (!db.cfg.smartRoute || Preview.CUSTOM.equals(order.source) || items.size()<2) return items;
@@ -471,7 +493,10 @@ final class Fulfill extends Task {
     private void plan() {
         status="核对库存与配方";
         if (anvil.repair()) return;
-        if (!ready.isEmpty() && (closing || !ship.hasRoomForCargo() || surplus.stacks()>=27)) {
+        if (ready.isEmpty() && !ship.loaded() && freight.startProjectionTrip()) {pickupOrder=null;return;}
+        if (ship.full()) {stage=Stage.EJECT;return;}
+        boolean canLoad=!ready.isEmpty() && ship.hasRoomForCargo();
+        if (canLoad && (closing || surplus.stacks()>=27)) {
             deliverReady();return;
         }
         if (ready.isEmpty() && surplus.flush(false)) return;
@@ -479,7 +504,6 @@ final class Fulfill extends Task {
         var spare=surplus.available();
         var planner=planner(spare);
         var space=new BatchSpace(cargo.inventory(),cargo.original,cargo.hand);
-        boolean pending=false;
         for (String item:itemsForTrip(planner)) {
             if (order.issues.containsKey(item)) continue;
             int need=order.need(item,ready);
@@ -488,22 +512,22 @@ final class Fulfill extends Task {
             if (icon.isEmpty() || !icon.getItem().canFitInsideContainerItems()) {
                 order.issues.put(item,"该物品无法装入潜影盒");continue;
             }
-            pending=true;
             boolean plain=item.equals(ContainerList.base(item));
             boolean craftTarget=Preview.CUSTOM.equals(order.source) && plain;
             int unit=27*icon.getMaxStackSize();
             boolean whole=plain && !craftTarget && need>=unit && !caseSources(item).isEmpty();
             boolean station=plain && db.cfg.useStation && wh.station.complete() &&
-                    (line.continuing(item) || StationPlan.large(need,unit,
-                    craftTarget?0:planner.usable(item),available.getOrDefault(item,0),db.cfg.stationBoxes));
-            if (whole || station) {
+                    stationOrder(item,need,unit,planner,available);
+            // A handoff cannot displace an open box. Station jobs may share
+            // their own verified third box, never a manual packer's box.
+            if (station && !whole && !craftTarget && planner.usable(item)>0) {
+                need=Math.min(need,planner.usable(item));
+            } else if (whole || station) {
+                if (!ready.isEmpty() || ship.loaded() && (whole || !line.parked() || ship.roomFor(icon)==0)) continue;
                 pickupOrder=null;
-                if (!ready.isEmpty()) {deliverReady();return;}
-                if (ship.loaded()) {stage=Stage.EJECT;return;}
                 if (whole) {freight.direct(item,need);return;}
-                if (!craftTarget && planner.usable(item)==0 && recheck(item,List.of(item))) return;
-                if (!craftTarget && planner.usable(item)>0) need=Math.min(need,planner.usable(item));
-                else if (line.start(item,need,available)) return;
+                if (!craftTarget && recheck(item,List.of(item))) return;
+                if (line.start(item,need,available)) return;
             }
             if (ship.roomFor(icon)==0) continue;
             if (!ready.isEmpty()) {
@@ -528,7 +552,7 @@ final class Fulfill extends Task {
                 need=Math.min(need,icon.getMaxStackSize());
             }
             Batch b=space.largest(planner,raw,need,available,craftTarget);
-            if (db.cfg.autoPack && !ready.isEmpty() &&
+            if (db.cfg.autoPack && canLoad &&
                     (b==null || b.produced()>0 && b.produced()<need && !b.make().isEmpty())) {
                 var clear=space.afterDelivery(ready,cargo::key);
                 var next=clear.largest(planner,raw,need,available,craftTarget);
@@ -539,8 +563,7 @@ final class Fulfill extends Task {
                 }
             }
             if (b==null) {
-                if (!ready.isEmpty()) continue;
-                if (ship.loaded()) { stage=Stage.EJECT; return; }
+                if (!ready.isEmpty() || ship.loaded()) continue;
                 product=item;pause("背包周转空间不足 · "+Catalog.label(item)+"，请检查背包");return;
             }
             if (b.produced()==0) {
@@ -554,7 +577,7 @@ final class Fulfill extends Task {
                 msg=Order.reason(msg);
                 var detail=primaryFailure.get(item);
                 if (detail!=null && !msg.contains(detail) && msg.contains("缺少同种原料")) msg+=" · "+detail;
-                order.issues.put(item,msg); pending=false;
+                order.issues.put(item,msg);
                 status=Catalog.label(item)+" · "+msg;
                 continue;
             }
@@ -564,13 +587,13 @@ final class Fulfill extends Task {
             if (craftedBatch) pickupOrder=null;
             advance();return;
         }
-        if (!ready.isEmpty()) {deliverReady();return;}
+        if (canLoad) {deliverReady();return;}
         // No as-yet unallocated target fits. Collect remaining task materials only at the end.
-        pending=order.ticket.lines().keySet().stream().anyMatch(k->!order.issues.containsKey(k) && order.need(k,ready)>0);
+        boolean pending=order.ticket.lines().keySet().stream().anyMatch(k->!order.issues.containsKey(k) && order.need(k,ready)>0);
         if (!pending) {
             closing=true;
             ready.clear(); ready.putAll(cargo.loose());
-            if (!ready.isEmpty() && ship.hasRoomForCargo()) {stage=Stage.LOAD;return;}
+            if (!ready.isEmpty() && ship.hasRoomForCargo()) {deliverReady();return;}
             if (surplus.flush(true)) return;
         }
         if (ship.loaded()) {stage=Stage.EJECT;return;}

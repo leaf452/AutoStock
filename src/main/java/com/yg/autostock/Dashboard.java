@@ -21,13 +21,13 @@ final class Dashboard extends Page {
         int inner=w-16;
         String state=active()?"已暂停 · "+task.reason:task!=null?task.status:
                 "仓库  "+wh.stocked().count()+" 货位   "+wh.machines.size()+" 手动打包机   "+(wh.tables.size()+wh.cutters.size())+" 工作站";
-        tile(8,32,inner,33,TILE);
+        tile(8,32,inner,33,theme.tile);
         boolean recover=active() && task instanceof Fulfill && task.paused;
         int detailWidth=inner-(recover?165:93);
-        label(14,37,detailWidth,state,active()?GOLD:TEAL);
+        label(14,37,detailWidth,state,active()?theme.gold:theme.accent);
         String detail=active()?task.info():lastTicket!=null ? lastSource+" · "+lastTicket.count()+" 件" :
                 "按登记按钮选点，完成后开始扫描";
-        label(14,51,detailWidth,detail,SUB);
+        label(14,51,detailWidth,detail,theme.sub);
         if (recover) button(w-155,38,69,21,"§6强行继续",()->{
             ((Fulfill)task).forceResume();show(null);
         }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(
@@ -48,9 +48,9 @@ final class Dashboard extends Page {
         button(12+half,t,inner-half-4,22,"§a下单",()->show(new ItemPage(this,ItemPage.Kind.CUSTOM))).active=!active();
         t+=31;
         int step=(inner+4)/4;
-        label(9,t,"仓库登记",TEAL);
+        label(9,t,"仓库登记",theme.accent);
         label(67,t,w-80,"工作台 "+wh.tables.size()+"   手动打包机 "+wh.machines.size()+
-                "   合成站 "+(wh.station.complete()?"已就绪":"未就绪"),SUB);
+                "   合成站 "+(wh.station.complete()?"已就绪":"未就绪"),theme.sub);
         t+=14;
         int unit=(inner+4)/3;
         var points=List.of(Mode.BULK,Mode.NORMAL,Mode.STORE,Mode.MACHINE,Mode.TABLE);
@@ -60,7 +60,7 @@ final class Dashboard extends Page {
         }
         btn(8+2*unit,t+23,inner-2*unit,"其他位点",()->show(new OtherPoints(this)))
                 .setTooltip(Tooltip.create(Component.literal("切石机、灵魂土道路、合成站、食物点、附魔之瓶和铁砧")));
-        label(9,b-15,"仓库管理",TEAL);
+        label(9,b-15,"仓库管理",theme.accent);
         if (active()) {
             btn(8,b,step-4,"停止任务",()->show(new Confirm(this,"停止后将保留现有物品和记录，请自行核对货物。",()->{
                 task.cancel();show(new Dashboard(parent));
@@ -97,7 +97,7 @@ final class OtherPoints extends Page {
     }
     private void point(int i,Mode mode,String tip) {
         int half=(w-20)/2,left=8+i%2*(half+4),top=33+i/2*49;
-        tile(left,top,half,45,TILE);
+        tile(left,top,half,45,theme.tile);
         String count=mode==null?Arrays.stream(StationPage.Point.values()).filter(p->p.get(wh.station)!=null).count()+" / 10":
                 mode==Mode.ROAD?wh.areas.stream().filter(a->a.mode()==mode).count()+" 段":wh.stations(mode).size()+" 处";
         var control=btn(left+4,top+4,half-8,mode==null?"合成站":mode.text,()->{
@@ -105,7 +105,7 @@ final class OtherPoints extends Page {
         });
         control.active=mode==null || !active();
         control.setTooltip(Tooltip.create(Component.literal(tip)));
-        label(left+8,top+29,half-16,"已登记  "+count,count.startsWith("0 ")?SUB:TEAL);
+        label(left+8,top+29,half-16,"已登记  "+count,count.startsWith("0 ")?theme.sub:theme.accent);
     }
 }
 
@@ -113,6 +113,7 @@ final class SettingsPage extends Page {
     boolean listening;
     SettingsPage(Screen parent) {super(parent,"AutoStock  /  设置");}
     @Override int maxHeight() {return 264;}
+    @Override int titleWidth() {return w-137;}
     private void bind(InputConstants.Key key) {
         home.setKey(key);
         KeyMapping.resetMapping();
@@ -131,19 +132,19 @@ final class SettingsPage extends Page {
     }
     private void fastCraft(int top) {
         boolean enabled=db.cfg.fastCraft;
-        tile(8,top,w-16,30,TILE);
-        label(16,top+5,"快速合成",WHITE);
+        tile(8,top,w-16,30,theme.tile);
+        label(16,top+5,"快速合成",theme.text);
         btn(w-86,top+1,70,enabled?"§a已开启":"已关闭",()->{
             db.cfg.fastCraft=!enabled;
             try {db.settings();}
             catch (RuntimeException ex) {db.cfg.fastCraft=enabled;throw ex;}
             refresh();
         });
-        label(16,top+19,w-32,enabled?"沿用其他模组补进的材料，同一配方连续合成。":"每组合成后清空合成格，再放入下一组材料。",SUB);
+        label(16,top+19,w-32,enabled?"沿用其他模组补进的材料，同一配方连续合成。":"每组合成后清空合成格，再放入下一组材料。",theme.sub);
     }
     private void shortcut(int top) {
-        tile(8,top,w-16,30,TILE);
-        label(16,top+5,"打开主界面",WHITE);
+        tile(8,top,w-16,30,theme.tile);
+        label(16,top+5,"打开主界面",theme.text);
         String key=home.isUnbound()?"未绑定":home.getTranslatedKeyMessage().getString();
         int keyWidth=Math.min(110,(w-90)/2);
         btn(w-69-keyWidth,top+1,keyWidth,listening?"§e请按键…":key,()->{listening=true;refresh();});
@@ -151,10 +152,10 @@ final class SettingsPage extends Page {
         var conflict=Arrays.stream(minecraft.options.keyMappings).filter(k->k!=home && !home.isUnbound() && k.same(home)).findFirst();
         String help=listening?"按键盘或鼠标键绑定 · Esc 取消":conflict.isPresent()?
                 "按键冲突 · "+Component.translatable(conflict.get().getName()).getString():"点击按键修改 · 与游戏控制设置同步";
-        label(16,top+19,w-32,help,listening || conflict.isPresent()?GOLD:SUB);
+        label(16,top+19,w-32,help,listening || conflict.isPresent()?theme.gold:theme.sub);
     }
     private void automation(int top) {
-        label(9,top+1,"自动化设置",TEAL);
+        label(9,top+1,"自动化设置",theme.accent);
         int step=(w-12)/3;
         var groups=List.of(OptionsPage.Group.TRANSPORT,OptionsPage.Group.PACKING,OptionsPage.Group.MAINTENANCE);
         for (int i=0;i<groups.size();i++) {
@@ -164,6 +165,7 @@ final class SettingsPage extends Page {
         }
     }
     @Override void build() {
+        button(w-119,5,66,18,"界面风格",()->show(new ThemePage(this)));
         range(6,(b-31)/32);
         int half=(w-20)/2;
         boolean edit=!active() && minecraft.level!=null;
@@ -180,7 +182,7 @@ final class SettingsPage extends Page {
                     btn(12+half,top+5,half,"版本与更新",()->show(new UpdatePage(this)));
                 }
                 case 4 -> {
-                    label(9,top+1,"备货规则",TEAL);
+                    label(9,top+1,"备货规则",theme.accent);
                     btn(8,top+12,half,"合成优先级",()->show(new ChoicePage(this))).active=edit;
                     btn(12+half,top+12,half,"不合成列表",()->show(new ItemPage(this,ItemPage.Kind.NO_CRAFT))).active=edit;
                 }
@@ -201,7 +203,7 @@ final class Confirm extends Page {
     Confirm(Screen parent,String text,Act yes) {super(parent,"请确认");message=text;this.yes=yes;}
     @Override int maxHeight() {return 122;}
     @Override void build() {
-        label(10,46,w-20,message,GOLD);
+        label(10,46,w-20,message,theme.gold);
         btn(10,b,(w-24)/2,"确认",yes);
         btn(14+(w-24)/2,b,(w-24)/2,"取消",this::onClose);
     }
@@ -222,8 +224,8 @@ final class Readout extends Page {
         range(parts.size(),(b-36)/13);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             String s=parts.get(i);
-            label(10,35+13*(i%rows),s,s.contains("失败") || s.contains("冲突") || s.contains("缺 ") ? GOLD:
-                    s.startsWith("第 ") || s.contains("成功")?TEAL:WHITE);
+            label(10,35+13*(i%rows),s,s.contains("失败") || s.contains("冲突") || s.contains("缺 ") ? theme.gold:
+                    s.startsWith("第 ") || s.contains("成功")?theme.accent:theme.text);
         }
         pager(8,b);hint="滚轮翻页 · 按 Esc 返回";
         btn(w-93,b,85,"复制全文",()->{minecraft.keyboardHandler.setClipboard(text);hint="已复制";});
@@ -231,7 +233,6 @@ final class Readout extends Page {
 }
 
 final class Records extends Page {
-    static final int SUCCESS=0xff87ec9b, PARTIAL=0xffffad55;
     final boolean scanning;
     record Row(String title,Act remove,Area area,Node point){}
     List<Row> list;
@@ -265,9 +266,9 @@ final class Records extends Page {
             var r=list.get(i);
             int t=33+i%rows*22;
             ScanMark mark=scanning?wh.scanMarks.get(r.area):null;
-            int color=mark==null?WHITE:mark.green()?SUCCESS:PARTIAL;
+            int color=mark==null?theme.text:mark.green()?theme.success:theme.gold;
             int right=w-(scanning?99:52);
-            tile(8,t,w-16,20,mark==null?(i%2==0?TILE:DARK):mark.green()?0xff163d32:0xff463121);
+            tile(8,t,w-16,20,mark==null?(i%2==0?theme.tile:theme.dark):mark.green()?theme.successBg:theme.warningBg);
             if (mark!=null) {
                 tile(8,t,3,20,color);
                 label(right-41,t+6,mark.label(),color);
@@ -278,7 +279,7 @@ final class Records extends Page {
             label(14,t+6,right-18-(mark==null?0:44),r.title,color);
             draws.add((g,mx,my)->{
                 if (over(mx,my,8,t,right-8,20)) {
-                    g.outline(x+8,y+t,right-8,20,TEAL);
+                    g.outline(x+8,y+t,right-8,20,theme.accent);
                     tip(g,mx,my,r.title,(mark==null?"":mark.detail()+" · ")+(r.area==null?"高亮点位 ":"高亮选区 ")+Stockroom.highlightDuration());
                 }
             });
@@ -287,7 +288,7 @@ final class Records extends Page {
                 r.remove.run();wh.prune();db.save();show(this);
             }))).active=!active();
         }
-        if (total==0) label(12,43,"尚无记录，请先在首页登记"+(scanning?"供货区":""),SUB);
+        if (total==0) label(12,43,"尚无记录，请先在首页登记"+(scanning?"供货区":""),theme.sub);
         pager(8,b);
         if (!scanning) {
             hint="点击名称或坐标高亮 · 普通和大宗货区在扫描列表中管理";

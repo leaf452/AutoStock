@@ -19,10 +19,10 @@ final class RenameEntry extends Page {
     @Override int maxHeight() {return 174;}
     @Override protected void setInitialFocus() {if (field!=null) setInitialFocus(field);}
     @Override void build() {
-        icon(12,36,id);label(36,40,w-48,Catalog.label(id),TEAL);
-        label(12,67,"新名称",SUB);
+        icon(12,36,id);label(36,40,w-48,Catalog.label(id),theme.accent);
+        label(12,67,"新名称",theme.sub);
         field=input(64,62,w-78,name,"物品名称",AnvilMenu.MAX_NAME_LENGTH,v->name=v);
-        label(12,95,"改名数量",SUB);
+        label(12,95,"改名数量",theme.sub);
         quantity(64,90,Math.min(w-78,230),id,quantity,()->fresh,v->{fresh=false;quantity=v;});
         btn(12,b,(w-28)/2,"取消",this::onClose);
         btn(16+(w-28)/2,b,(w-28)/2,previous==null?"添加":"保存",this::commit);

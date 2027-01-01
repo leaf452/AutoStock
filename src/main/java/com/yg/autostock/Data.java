@@ -12,8 +12,17 @@ import java.util.*;
 
 final class Data {
     static final Gson JSON=new GsonBuilder().enableComplexMapKeySerialization()
+            .registerTypeAdapter(Theme.class,(JsonDeserializer<Theme>)(value,type,context)->readTheme(value))
             .disableHtmlEscaping().setPrettyPrinting().create();
+    private static Theme readTheme(JsonElement value) {
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+            try {return Theme.valueOf(value.getAsString());}
+            catch (IllegalArgumentException ignored) {}
+        }
+        return Theme.DEFAULT;
+    }
     static final class Config {
+        Theme theme=Theme.DEFAULT;
         Stockroom.Sort stockSort=Stockroom.Sort.COUNT;
         boolean fastCraft=true;
         Set<String> ignore=Rules.defaultIgnore();
@@ -64,6 +73,7 @@ final class Data {
     Data(Path base) {
         this.base=base;
         cfg=load(base.resolve("settings.json"),Config.class,new Config());
+        if (cfg.theme==null) cfg.theme=Theme.DEFAULT;
     }
     static Data open() { return new Data(FabricLoader.getInstance().getConfigDir().resolve("autostock")); }
     static String hash(byte[] bytes) {

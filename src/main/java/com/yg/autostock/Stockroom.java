@@ -73,7 +73,7 @@ final class Stockroom extends Page {
             btn(start,32,tab,title,()->{
                 section=mode;scroll.offset=0;refresh();
             }).active=mode!=section;
-            if (mode==section) tile(start,51,tab,2,TEAL);
+            if (mode==section) tile(start,51,tab,2,theme.accent);
         }
         search=input(9,57,w-94,query,"中文、拼音、首字母、ID 或坐标",96,s->{query=s;scroll.offset=0;filter();});
         btn(w-81,57,72,warningsOnly?"§6仅异常":"全部状态",()->{
@@ -87,7 +87,7 @@ final class Stockroom extends Page {
             btn(start,b,width,sort.title,()->{
                 db.cfg.stockSort=sort;scroll.offset=0;db.settings();refresh();
             }).active=sort!=db.cfg.stockSort;
-            if (sort==db.cfg.stockSort) tile(start,b+19,width,2,TEAL);
+            if (sort==db.cfg.stockSort) tile(start,b+19,width,2,theme.accent);
         }
         filter();
     }
@@ -217,16 +217,16 @@ final class Stockroom extends Page {
         @Override void build() {
             List<Shelf> locations=wh.normalSources(id);
             range(locations.size(),(b-44)/24);
-            label(10,33,w-20,locations.size()+" 个货位  ·  "+id,SUB);
+            label(10,33,w-20,locations.size()+" 个货位  ·  "+id,theme.sub);
             for (int i=0;i<rows && page*rows+i<total;i++) {
                 Shelf shelf=locations.get(page*rows+i);
                 int top=47+i*24;
                 label(10,top+5,w-120,coordinates(shelf.node())+"   "+locationState(shelf),
-                        warning(shelf) || !wh.allowed(shelf,db.cfg.mixedStorage)?GOLD:WHITE);
+                        warning(shelf) || !wh.allowed(shelf,db.cfg.mixedStorage)?theme.gold:theme.text);
                 btn(w-105,top,46,"高亮",()->showLocation(shelf));
                 btn(w-55,top,46,"移除",()->confirmRemoval(this,shelf)).active=!AutoStock.active();
             }
-            if (total==0) label(10,51,"没有剩余货位",SUB);
+            if (total==0) label(10,51,"没有剩余货位",theme.sub);
             if (pages()>1) pager(w-97,b);
         }
     }
@@ -234,27 +234,27 @@ final class Stockroom extends Page {
     @Override public boolean mouseReleased(MouseButtonEvent e) {return scroll.release()||super.mouseReleased(e);}
     @Override public boolean mouseScrolled(double mx,double my,double dx,double dy) {return scroll.wheel(dy);}
     @Override void paint(GuiGraphicsExtractor g,int mx,int my) {
-        scroll.paint(g);
+        scroll.paint(g,theme);
         int hovered=at(mx,my);
         for(int i=0;i<cols*visible;i++) {
             int j=scroll.offset*cols+i;
             if (j>=entries.size()) break;
             int a=x+left+i%cols*SIDE,t=y+TOP+i/cols*SIDE;
-            g.fill(a,t,a+SIDE,t+SIDE,0xff464b4f);
-            g.fill(a+1,t+1,a+SIDE,t+SIDE,0xffbfc2c3);
-            g.fill(a+1,t+1,a+SIDE-1,t+SIDE-1,j==hovered?0xffc7dbce:0xff787c7d);
+            g.fill(a,t,a+SIDE,t+SIDE,theme.dark);
+            g.fill(a+1,t+1,a+SIDE,t+SIDE,theme.border);
+            g.fill(a+1,t+1,a+SIDE-1,t+SIDE-1,j==hovered?theme.hover:theme.tile);
             var row=records.get(j);var shelf=row.summary();String id=shelf.item();
             g.item(Catalog.items.containsKey(id)?Catalog.items.get(id).icon():Catalog.stack(id),a+3,t+2);
             boolean bulk=shelf.mode()==Mode.BULK;
-            if (bulk) g.fill(a+2,t+2,a+7,t+4,shelf.cases()?0xfff8cf84:0xff72ffe0);
+            if (bulk) g.fill(a+2,t+2,a+7,t+4,shelf.cases()?0xfff8cf84:0xff72c9ff);
             if (!bulk) {
                 String num=quantity(shelf.quantity());
-                g.text(font,num,a+22-font.width(num),t+13,WHITE);
-                if (row.locations().size()>1) g.text(font,quantity(row.locations().size()),a+1,t+2,TEAL);
+                g.text(font,num,a+22-font.width(num),t+13,theme.text);
+                if (row.locations().size()>1) g.text(font,quantity(row.locations().size()),a+1,t+2,theme.accent);
             }
             if (warning(shelf)) {
-                g.fill(a+16,t+2,a+21,t+11,0xff8a3327);
-                g.text(font,"!",a+17,t+3,0xffffdfaa);
+                g.fill(a+16,t+2,a+21,t+11,theme.errorBg);
+                g.text(font,"!",a+17,t+3,theme.red);
             }
             if (j==hovered) {
                 String label=Catalog.label(id);
@@ -271,6 +271,6 @@ final class Stockroom extends Page {
                 tip(g,mx,my,tipLines.toArray(String[]::new));
             }
         }
-        if (entries.isEmpty()) g.centeredText(font,"暂无匹配的货位",x+w/2,y+TOP+20,SUB);
+        if (entries.isEmpty()) g.centeredText(font,"暂无匹配的货位",x+w/2,y+TOP+20,theme.sub);
     }
 }

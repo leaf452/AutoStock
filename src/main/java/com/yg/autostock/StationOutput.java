@@ -11,7 +11,8 @@ final class StationOutput {
     final Map<Integer,Parcel> carried=new LinkedHashMap<>();
     private Parcel waiting;
 
-    boolean empty() {return waiting==null && pending.isEmpty() && carried.isEmpty();}
+    boolean canPark() {return waiting==null && carried.isEmpty();}
+    boolean empty() {return canPark() && pending.isEmpty();}
     void reset() {waiting=null;baseline=List.of();pending.clear();carried.clear();}
     boolean space() {return baseline.stream().anyMatch(ItemStack::isEmpty);}
     void begin(List<ItemStack> stacks) {

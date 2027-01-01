@@ -48,7 +48,7 @@ final class RoutePage extends Page {
             int half=(w-20)/2;
             btn(8,header,half,"整组选材",()->tab(false)).active=details;
             btn(12+half,header,half,"逐项设置 · "+entry.members.size(),()->tab(true)).active=!details;
-            tile(details?12+half:8,header+20,half,2,TEAL);
+            tile(details?12+half:8,header+20,half,2,theme.accent);
             header+=27;
             if (details) {products(group,header);return;}
         } else if (entry.grouped()) {
@@ -62,14 +62,14 @@ final class RoutePage extends Page {
         var view=setting.expanded(entry.options);
         order=new ArrayList<>(view.order());
         blocked=new LinkedHashSet<>(view.blocked());
-        label(13,header+5,"顺序",SUB);
-        label(56,header+5,w-152,mixed?"候选原料  ·  分项设置":"候选原料",SUB);
-        label(w-73,header+5,"合成状态",SUB);
+        label(13,header+5,"顺序",theme.sub);
+        label(56,header+5,w-152,mixed?"候选原料  ·  分项设置":"候选原料",theme.sub);
+        label(w-73,header+5,"合成状态",theme.sub);
         top=header+21;
         int count=Math.max(1,(b-top-3)/ROW);
         scroll.layout(x+w-15,y+top,count*ROW,order.size(),count);
         int width=Math.min(81,(w-26)/4);
-        label(12,b+6,w-2*width-30,"自动替换",TEAL);
+        label(12,b+6,w-2*width-30,"自动替换",theme.accent);
         boolean allOff=blocked.size()==order.size();
         btn(w-10-width*2,b,width,allOff?"全部启用":"全部禁用",()->{
             if (allOff) blocked.clear(); else blocked.addAll(order);
@@ -147,7 +147,7 @@ final class RoutePage extends Page {
     }
     @Override void paint(GuiGraphicsExtractor g,int mx,int my) {
         if (details) return;
-        scroll.paint(g);
+        scroll.paint(g,theme);
         int hover=row(mx,my);
         int rank=0;
         for (int i=0;i<Math.min(order.size(),scroll.offset+scroll.visible);i++) {
@@ -164,10 +164,10 @@ final class RoutePage extends Page {
             boolean held=dragging && i==drop,hot=!dragging && i==hover;
             boolean active=!off;
             int t=y+top+(i-scroll.offset)*ROW;
-            g.fill(x+8,t,x+w-19,t+ROW-1,held?0xff30665d:hot?0xff3c505b:i%2==0?TILE:DARK);
-            if (held) g.outline(x+8,t,w-27,ROW-1,TEAL);
-            for (int line=-1;line<=1;line++) g.fill(x+14,t+11+line*3,x+22,t+12+line*3,held?WHITE:SUB);
-            g.centeredText(font,active?Integer.toString(rank):"–",x+36,t+7,!active?SUB:rank==1?TEAL:WHITE);
+            g.fill(x+8,t,x+w-19,t+ROW-1,held?theme.selected:hot?theme.hover:i%2==0?theme.tile:theme.dark);
+            if (held) g.outline(x+8,t,w-27,ROW-1,theme.accent);
+            for (int line=-1;line<=1;line++) g.fill(x+14,t+11+line*3,x+22,t+12+line*3,held?theme.text:theme.sub);
+            g.centeredText(font,active?Integer.toString(rank):"–",x+36,t+7,!active?theme.sub:rank==1?theme.accent:theme.text);
             int left=52;
             for (String id:new LinkedHashSet<>(Arrays.asList(opt.split("[+]")))) {
                 if (left>=124) break;
@@ -176,10 +176,10 @@ final class RoutePage extends Page {
             }
             String label=entry.label(opt);
             if (entry instanceof MaterialGroup group) label+="  ·  "+group.paths.get(opt).size()+" 种";
-            g.text(font,fit(label,w-left-89),x+left+3,t+7,active?WHITE:SUB);
-            int color=off?0xff733d3e:0xff246255;
+            g.text(font,fit(label,w-left-89),x+left+3,t+7,active?theme.text:theme.sub);
+            int color=off?theme.errorBg:theme.successBg;
             g.fill(x+w-81,t+2,x+w-22,t+21,color);
-            g.centeredText(font,off?"不合成":"可合成",x+w-51,t+7,off?RED:WHITE);
+            g.centeredText(font,off?"不合成":"可合成",x+w-51,t+7,off?theme.red:theme.text);
             if (hot) tip(g,mx,my,label,mx>=x+w-82?(off?"启用此路线":"禁用此路线"):
                     "拖动调整优先级"+(off?"":"  ·  单击移到首位"));
         }
@@ -191,15 +191,15 @@ final class RoutePage extends Page {
             Entry product=group.products.get(i);
             var pref=group.current(product,db.cfg.choices);
             int t=top+25*(i%rows);
-            tile(8,t,w-16,23,i%2==0?TILE:DARK);
+            tile(8,t,w-16,23,i%2==0?theme.tile:theme.dark);
             icon(11,t+3,product.id);
-            label(31,t+7,split-27,product.title(),WHITE);
+            label(31,t+7,split-27,product.title(),theme.text);
             boolean off=pref.item().isEmpty();
             if (!off) icon(split+7,t+3,Choices.iconId(pref.item()));
             button(split+27,t+2,w-split-95,19,off?"仅取现货":product.label(pref.item()),
                     ()->show(new RoutePage(this,product,group)));
             var view=pref.expanded(product.options);
-            label(w-58,t+7,48,view.enabled().size()+" / "+view.order().size(),off?RED:TEAL);
+            label(w-58,t+7,48,view.enabled().size()+" / "+view.order().size(),off?theme.red:theme.accent);
         }
         if (pages()>1) pager(8,b);
         btn(w-104,b,95,"整组恢复默认",()->{group.reset(db.cfg.choices);save();});

@@ -30,6 +30,9 @@ final class Shipping {
                 (pressed?" · 已触发":""))+(store==null?"":" · 入库 "+store.p());
     }
     boolean loaded() {return !f.order.boxed.isEmpty();}
+    boolean full() {
+        return manifest.size()==27 && manifest.stream().allMatch(s->!s.isEmpty() && s.getCount()>=s.getMaxStackSize());
+    }
     void skipStorage() {
         store=null;storeSlot=-1;deposited=ItemStack.EMPTY;
         full.clear();searched.clear();
@@ -103,15 +106,26 @@ final class Shipping {
     }
     // Each ready type first fills compatible partial stacks, then claims shared empty slots.
     int roomAfterReady(String target,ItemStack stack) {
-        int room=roomFor(stack);
-        for (var entry:f.ready.entrySet()) {
-            if (entry.getKey().equals(target)) {room-=entry.getValue();continue;}
+        return roomAfterReady(manifest,f.ready,target,stack);
+    }
+    static int roomAfterReady(List<ItemStack> manifest,Map<String,Integer> ready,String target,ItemStack stack) {
+        if (stack.isEmpty() || !stack.getItem().canFitInsideContainerItems()) return 0;
+        int empty=manifest.isEmpty()?27:0,merge=0;
+        for (var slot:manifest) {
+            if (slot.isEmpty()) empty++;
+            else merge+=Slots.room(slot,stack);
+        }
+        // Overflow of another product can use the next box. It cannot take
+        // space inside a compatible partial stack in this one.
+        for (var entry:ready.entrySet()) {
+            if (empty==0) break;
+            if (entry.getKey().equals(target)) continue;
             var other=Catalog.stack(entry.getKey());
             int count=entry.getValue();
             for (var slot:manifest) if (!slot.isEmpty()) count-=Slots.room(slot,other);
-            if (count>0) room-=Math.ceilDiv(count,other.getMaxStackSize())*stack.getMaxStackSize();
+            if (count>0) empty=Math.max(0,empty-Math.ceilDiv(count,other.getMaxStackSize()));
         }
-        return Math.max(0,room);
+        return Math.max(0,merge+empty*stack.getMaxStackSize()-ready.getOrDefault(target,0));
     }
     boolean hasRoomForCargo() {
         for (int i=0;i<36;i++) {
@@ -207,7 +221,7 @@ final class Shipping {
                 Rules.add(f.ready,id,-n);
                 manifest=Slots.container(f.menu);
                 f.order.boxed=f.cargo.manifest(manifest);
-                if (station && manifest.stream().allMatch(s->!s.isEmpty() && s.getCount()==s.getMaxStackSize())) {
+                if (station && full()) {
                     f.close();
                     stationEjected();
                     f.checkpoint();
@@ -320,7 +334,10 @@ final class Shipping {
                 f.order.deposit(store.p(),storeSlot);
                 f.surplus.afterDeposit();
             }
-            f.close();
+            // The freshly re-opened container is already synchronized. Keep
+            // it for the next case, still verifying every deposit separately.
+            var sameStore=delivery==Delivery.FREIGHT && !f.freight.load().isEmpty()?store:null;
+            if (sameStore==null) f.close();
             store=null;storeSlot=-1;
             full.clear();searched.clear();wait=0;
             deposited=ItemStack.EMPTY;
@@ -331,7 +348,7 @@ final class Shipping {
             delivery=Delivery.MANUAL;
             switch (completed) {
                 case MANUAL -> f.stage=Stage.PLAN;
-                case FREIGHT -> f.freight.deposited();
+                case FREIGHT -> {f.freight.deposited();store=sameStore;}
                 case STATION -> f.line.deposited();
             }
             f.checkpoint();

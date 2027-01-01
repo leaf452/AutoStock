@@ -16,25 +16,55 @@ final class Freight {
     private List<Shelf> sources=List.of();
     private long emptySince;
     private Shelf shelf;
-    private boolean feeding;
-    private String direct;
+    private boolean feeding,projectionCleared;
     Freight(Fulfill f) {this.f=f;}
     static int unit(String id) {return 27*Catalog.size(id);}
     static boolean correctType(Fulfill f,Shelf s) {
         var block=f.level.getBlockState(s.node().p().pos()).getBlock();
         return s.cases()?block instanceof ChestBlock:block instanceof ShulkerBoxBlock;
     }
-    boolean busy() {return direct!=null || !carried.isEmpty() || f.stage==Stage.FREIGHT;}
+    boolean busy() {return !carried.isEmpty() || f.stage==Stage.FREIGHT;}
+    boolean collectingDirect() {return !feeding && f.stage==Stage.FREIGHT;}
     void skip() {
-        if (direct!=null) f.order.issues.put(direct,"已跳过大宗满盒领取");
-        requested.clear();carried.clear();shelf=null;sources=List.of();
-        tried.clear();emptySince=0;direct=null;feeding=false;
+        carried.clear();
+        resetRequest();
+    }
+    void skipSource() {
+        // A failure at the next shelf does not invalidate cases already checked into the bag.
+        if (!requested.isEmpty()) f.order.issues.put(requested.keySet().iterator().next(),"已跳过大宗满盒领取");
+        resetRequest();
+    }
+    private void resetRequest() {
+        requested.clear();shelf=null;sources=List.of();
+        tried.clear();emptySince=0;feeding=false;
+    }
+    static Map<String,Integer> projectionCases(Order order,Map<String,Integer> ready,
+                                               java.util.function.Predicate<String> registered) {
+        var cases=new LinkedHashMap<String,Integer>();
+        if (Preview.CUSTOM.equals(order.source) || Preview.RENAME.equals(order.source)) return cases;
+        for (String id:order.ticket.lines().keySet()) {
+            if (order.issues.containsKey(id) || !id.equals(ContainerList.base(id))) continue;
+            int need=order.need(id,ready);
+            if (need<27) continue;
+            var icon=Catalog.stack(id);
+            if (icon.isEmpty() || !icon.getItem().canFitInsideContainerItems()) continue;
+            int count=need/(27*icon.getMaxStackSize());
+            if (count>0 && registered.test(id)) cases.put(id,count);
+        }
+        return cases;
+    }
+    boolean startProjectionTrip() {
+        if (projectionCleared) return false;
+        // Recompute after each verified trip, including skips and partial deliveries.
+        var cases=projectionCases(f.order,f.ready,id->!f.caseSources(id).isEmpty());
+        if (cases.isEmpty()) {projectionCleared=true;return false;}
+        request(cases,false);
+        return true;
     }
     void direct(String id,int amount) {
         if (Preview.CUSTOM.equals(f.order.source) || !f.order.ticket.lines().containsKey(id) ||
                 f.cargo.named.contains(id) || amount<unit(id) || amount>f.order.need(id,f.ready))
             throw new IllegalStateException("仅允许将本单所需的整盒现货直接交付");
-        direct=id;
         request(Map.of(id,amount/unit(id)),false);
     }
     void supply(Map<String,Integer> cases) {
@@ -46,18 +76,20 @@ final class Freight {
         if (!carried.isEmpty()) throw new IllegalStateException("仍有未交接的满盒");
         feeding=station;
         requested.clear();requested.putAll(cases);
-        if (station && f.db.cfg.smartRoute && requested.size()>1) {
+        if (f.db.cfg.smartRoute && requested.size()>1) {
             var points=new LinkedHashMap<String,P>();
             for (String id:cases.keySet()) f.caseSources(id).stream()
                     .min(Comparator.comparingDouble(s->s.node().dist(f.mc.player.position())))
                     .ifPresent(s->points.put(id,s.node().p()));
             if (points.size()==cases.size()) {
                 requested.clear();
-                for (String id:PickupRoute.order(points,P.of(f.mc.player.blockPosition()),List.of(f.wh.station.stand)))
+                var goals=station?List.of(f.wh.station.stand):
+                        f.wh.areas.stream().filter(a->a.mode()==Mode.STORE).map(Area::a).toList();
+                for (String id:PickupRoute.order(points,P.of(f.mc.player.blockPosition()),goals))
                     requested.put(id,cases.get(id));
             }
         }
-        shelf=null;sources=List.of();tried.clear();f.stage=Stage.FREIGHT;
+        shelf=null;sources=List.of();tried.clear();emptySince=0;f.stage=Stage.FREIGHT;
     }
     Map<Integer,String> load() {return Collections.unmodifiableMap(carried);}
     void handed(int inv) {
@@ -144,13 +176,14 @@ final class Freight {
         releaseShelf("找不到完整纯盒");
     }
     void deposited() {
-        if (carried.isEmpty()) {direct=null;f.stage=Stage.PLAN;return;}
+        if (carried.isEmpty()) {f.stage=Stage.PLAN;return;}
         var entry=carried.entrySet().iterator().next();
         int i=entry.getKey();
+        String id=entry.getValue();
         var box=f.cargo.inv.getItem(i);
-        if (!direct.equals(entry.getValue()) || !direct.equals(Slots.fullCase(box)))
+        if (feeding || !id.equals(Slots.fullCase(box)) || f.order.transit.getOrDefault(id,0)<unit(id))
             throw new IllegalStateException("整盒直送 · 本单货物不符");
-        handed(i);add(f.order.transit,direct,-unit(direct));
+        handed(i);add(f.order.transit,id,-unit(id));
         f.ship.acceptCase(i);
     }
 }

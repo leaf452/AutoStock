@@ -41,8 +41,8 @@ final class ItemPage extends Page {
     @Override void build() {
         split=kind==Kind.CUSTOM?Math.min(w-108,Math.max(285,w*3/5)):w/2;
         cols=Math.max(1,(w-split-15)/22);iconRows=Math.max(1,(b-62)/22);
-        tile(7,32,split-11,b-35,TILE);
-        tile(split+1,32,w-split-8,b-35,DARK);
+        tile(7,32,split-11,b-35,theme.tile);
+        tile(split+1,32,w-split-8,b-35,theme.dark);
         List<String> keys=switch(kind) {
             case CUSTOM, RENAME -> new ArrayList<>(edits.keySet());
             case IGNORE -> new ArrayList<>(db.cfg.ignore);
@@ -62,25 +62,25 @@ final class ItemPage extends Page {
                 button(pos,33,tab,18,(mode==kind?"§b":"")+(mode==Kind.CUSTOM?"普通下单":"改名下单"),()->{
                     if (mode!=kind) {save();show(new ItemPage(parent,mode));}
                 });
-                if (mode==kind) tile(pos,51,tab,2,TEAL);
+                if (mode==kind) tile(pos,51,tab,2,theme.accent);
             }
-        } else label(12,39,split-21,heading,TEAL);
+        } else label(12,39,split-21,heading,theme.accent);
         boolean stacked=kind==Kind.CUSTOM && split<265;
         int rowHeight=stacked?43:22;
         range(keys.size(),(b-58)/rowHeight);
-        if (keys.isEmpty()) label(12,64,split-20,kind==Kind.PICK?"在右侧搜索并点击物品":"暂无条目",SUB);
+        if (keys.isEmpty()) label(12,64,split-20,kind==Kind.PICK?"在右侧搜索并点击物品":"暂无条目",theme.sub);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             String id=keys.get(i);
             int t=55+rowHeight*(i%rows);
             icon(11,t+1,id);
             if (kind==Kind.CUSTOM) {
                 int controls=stacked?11:split-185;
-                label(31,t+5,(stacked?split-28:controls)-34,Catalog.label(id),WHITE);
+                label(31,t+5,(stacked?split-28:controls)-34,Catalog.label(id),theme.text);
                 quantity(controls,stacked?t+20:t,stacked?split-21:154,id,edits.get(id),
                         ()->justAdded.contains(id),s->{justAdded.remove(id);edits.put(id,s);});
             } else if (kind==Kind.RENAME) {
                 button(30,t,split-61,19,Catalog.label(id)+" × "+edits.get(id),()->show(new RenameEntry(this,id,true)));
-            } else label(31,t+5,split-65,Catalog.label(id),WHITE);
+            } else label(31,t+5,split-65,Catalog.label(id),theme.text);
             btn(split-28,t,19,"×",()->{
                 if (ordering()) {edits.remove(id);justAdded.remove(id);}
                 else if (kind==Kind.IGNORE) db.cfg.ignore.remove(id);
@@ -184,12 +184,12 @@ final class ItemPage extends Page {
             boolean selected=kind==Kind.IGNORE && db.cfg.ignore.contains(e.id()) || kind==Kind.CUSTOM && edits.containsKey(e.id())
                     || kind==Kind.RENAME && edits.keySet().stream().anyMatch(k->ContainerList.base(k).equals(e.id()))
                     || kind==Kind.NO_CRAFT && db.cfg.noCraft.contains(e.id());
-            g.fill(a,t,a+21,t+21,index==hit ? 0xff45776d : selected ? 0xff235f54 : TILE);
+            g.fill(a,t,a+21,t+21,index==hit ? theme.hover : selected ? theme.selected : theme.tile);
             g.item(e.icon(),a+3,t+3);
             if (index==hit) tip(g,mx,my,e.name(),"§7"+e.id());
         }
-        g.centeredText(font,(gridPage+1)+" / "+gridPages(),x+(w+split)/2,y+b+6,SUB);
-        if (filtered.isEmpty()) g.text(font,"没有符合条件的物品",x+split+9,y+66,SUB);
+        g.centeredText(font,(gridPage+1)+" / "+gridPages(),x+(w+split)/2,y+b+6,theme.sub);
+        if (filtered.isEmpty()) g.text(font,"没有符合条件的物品",x+split+9,y+66,theme.sub);
     }
 }
 
@@ -256,23 +256,23 @@ final class Preview extends Page {
         int amountX=w-103,rawX=amountX-46,modeX=rawX-(named?60:0);
         boolean counted=comparison!=null;
         int haveX=modeX-46;
-        label(12,37,"物品",SUB);
-        if (counted) label(haveX,37,"已有",SUB);
-        label(rawX,37,counted?"缺口":"原始",SUB);label(amountX,37,"目标",TEAL);
-        if (named) label(modeX,37,"名称",SUB);
+        label(12,37,"物品",theme.sub);
+        if (counted) label(haveX,37,"已有",theme.sub);
+        label(rawX,37,counted?"缺口":"原始",theme.sub);label(amountX,37,"目标",theme.accent);
+        if (named) label(modeX,37,"名称",theme.sub);
         range(ids.size(),(b-68)/22);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             String id=ids.get(i);var line=ticket.lines().get(id);
             int t=50+(i%rows)*22;
-            tile(8,t,w-16,21,i%2==0?TILE:DARK);
+            tile(8,t,w-16,21,i%2==0?theme.tile:theme.dark);
             boolean noCraft=db.cfg.noCraft.contains(ContainerList.base(id));
             String restriction=noCraft?(CUSTOM.equals(source)?"§6[禁合成] §f":"§6[现货] §f"):"";
             boolean enabled=amounts.containsKey(id);
             icon(10,t+2,id);
-            label(30,t+6,(counted?haveX:modeX)-34,restriction+Catalog.label(id),enabled?WHITE:SUB);
+            label(30,t+6,(counted?haveX:modeX)-34,restriction+Catalog.label(id),enabled?theme.text:theme.sub);
             if (counted) {
                 int have=comparison.stock().getOrDefault(id,0);
-                label(haveX,t+6,43,String.valueOf(have),SUB);
+                label(haveX,t+6,43,String.valueOf(have),theme.sub);
                 int needed=comparison.needs().getOrDefault(id,0);
                 draws.add((g,mx,my)->{
                     if (!over(mx,my,8,t,rawX-9,20)) return;
@@ -284,19 +284,19 @@ final class Preview extends Page {
                 });
             }
             if (enabled) {
-                label(rawX,t+6,43,line==null?"新增":String.valueOf(line.original()),SUB);
+                label(rawX,t+6,43,line==null?"新增":String.valueOf(line.original()),theme.sub);
                 if (!ContainerList.name(id).isEmpty()) button(modeX,t+1,54,18,plain.contains(id)?"不改名":"§b改名",()->{
                     if (!plain.add(id)) plain.remove(id);
                     refresh();
                 });
                 input(amountX,t+1,66,amounts.get(id),"数量",10,s->amounts.put(id,s));
             } else {
-                label(rawX,t+6,42,""+ticket.ignored().get(id),SUB);
-                label(amountX,t+6,"已忽略",GOLD);
+                label(rawX,t+6,42,""+ticket.ignored().get(id),theme.sub);
+                label(amountX,t+6,"已忽略",theme.gold);
             }
             button(w-33,t+1,22,18,"×",()->{amounts.remove(id);plain.remove(id);hidden.add(id);refresh();});
         }
-        if (total==0) label(12,56,"暂无物品",TEAL);
+        if (total==0) label(12,56,"暂无物品",theme.accent);
         pager(8,b);
         int room=w-202;
         btn(99,b,Math.min(72,named?(room-4)/2:room),"添加物品",()->show(new ItemPage(this,ItemPage.Kind.ADD)));
@@ -347,8 +347,8 @@ final class Preview extends Page {
             }
             if (needTable) missing.add("工作台");
             if (needCut) missing.add("切石机");
-            if (!missing.isEmpty()) label(10,b-14,w-20,"尚未登记 · "+String.join("、",missing),GOLD);
-            else if (wh.stocked().findAny().isEmpty()) label(10,b-14,w-20,"尚无库存记录 · 请先扫描供货区",GOLD);
+            if (!missing.isEmpty()) label(10,b-14,w-20,"尚未登记 · "+String.join("、",missing),theme.gold);
+            else if (wh.stocked().findAny().isEmpty()) label(10,b-14,w-20,"尚无库存记录 · 请先扫描供货区",theme.gold);
         }
     }
     @Override void paint(GuiGraphicsExtractor g,int mx,int my) {

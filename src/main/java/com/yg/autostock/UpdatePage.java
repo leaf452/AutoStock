@@ -32,7 +32,7 @@ final class UpdatePage extends Page {
         var release=displayed.release();
         label(12,35,w-24,"当前版本  "+Updates.installedVersion()+"    Minecraft "+
                 net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("minecraft").orElseThrow()
-                        .getMetadata().getVersion().getFriendlyString(),WHITE);
+                        .getMetadata().getVersion().getFriendlyString(),theme.text);
         hint=displayed.message();
         range(release==null?2:3,(b-52)/24);
         int half=(w-20)/2;
@@ -40,7 +40,7 @@ final class UpdatePage extends Page {
             int top=52+row%rows*24;
             switch (row) {
                 case 0 -> {
-                    label(12,top+5,w-104,"启动时检查更新",WHITE);
+                    label(12,top+5,w-104,"启动时检查更新",theme.text);
                     var toggle=btn(w-88,top,80,db.cfg.autoUpdateCheck?"§a已开启":"已关闭",this::toggleStartup);
                     toggle.setTooltip(Tooltip.create(Component.literal(
                             "下次启动时检查一次。找到兼容新版后，进入世界会收到提示。")));

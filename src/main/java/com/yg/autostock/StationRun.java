@@ -9,7 +9,7 @@ import static com.yg.autostock.Rules.add;
 
 /** The station owns its input feeds and output receipts until all submitted cases are accounted for. */
 final class StationRun {
-    private enum Phase { PLAN, INSPECT, EMPTY, FEED, BATCH, DRAW, OUTPUT, COLLECT }
+    private enum Phase { PLAN, INSPECT, EMPTY, FEED, BATCH, DRAW, PACKING, PARKED, OUTPUT, COLLECT }
     private final Fulfill f;
     private final Station site;
     private final StationOutput result=new StationOutput();
@@ -33,7 +33,8 @@ final class StationRun {
         }
     }
     StationRun(Fulfill f) {this.f=f;site=f.wh.station;}
-    boolean active() {return phase!=null;}
+    boolean parked() {return phase==Phase.PARKED;}
+    boolean active() {return phase!=null && !parked();}
     boolean continuing(String id) {return largeOrders.contains(id);}
     boolean start(String id,int need,Map<String,Integer> loose) {
         var planner=f.planner(Map.of(),true);
@@ -42,8 +43,12 @@ final class StationRun {
         finished=false;change(Phase.PLAN);
         return true;
     }
-    void packing() {
+    void beginPacking() {
         plan=null;finished=false;change(Phase.INSPECT);
+    }
+    boolean preparePacking() {
+        if (parked()) phase=Phase.PACKING;
+        return !active() || positioned();
     }
     private void change(Phase next) {
         phase=next;f.stage=Stage.STATION;since=-1;opened="";
@@ -65,7 +70,7 @@ final class StationRun {
         f.pause("合成站取料中断 · "+f.primaryFailure.getOrDefault(f.product,"请核对原料数量，补货后继续"));
     }
     String location() {
-        if (!active()) return "";
+        if (phase==null) return "";
         var text=new StringBuilder("\n合成站工作位 ").append(site.stand).append(" · 成品箱 ").append(site.output.p());
         lanes.forEach((id,lane)->text.append("\n").append(lane.number).append(" 号 · ").append(Catalog.label(id))
                 .append(" · 已投未取 ").append(lane.units));
@@ -139,7 +144,7 @@ final class StationRun {
     // observed quantities before committing anything to a hopper.
     private boolean inspect(Collection<String> ids) {
         if (!f.recheck(plan.item,ids)) return false;
-        phase=null;plan=null;
+        phase=f.ship.loaded()?Phase.PARKED:null;plan=null;
         return true;
     }
     // Top up before a batch crosses the last case in a lane.
@@ -162,11 +167,13 @@ final class StationRun {
     private void inspect() {
         f.status="核对合成站 3 号箱 · "+site.output.p();
         if (!open(site.output,Mode.STORE)) return;
-        result.begin(Slots.container(f.menu));
+        var now=Slots.container(f.menu);
+        if (f.ship.loaded()) result.check(now);
+        else result.begin(now);
         f.close();
         if (!result.space()) {f.pause("合成站 3 号箱已满，请腾出空位");return;}
         if (!f.level.getBlockState(site.note.pos()).is(Blocks.NOTE_BLOCK)) {f.pause("合成站音符盒已变化");return;}
-        if (plan==null) {f.stage=Stage.LOAD;return;}
+        if (plan==null) {phase=Phase.PACKING;f.stage=Stage.LOAD;return;}
         for (var tool:plan.batches.stream().flatMap(b->b.make().stream()).map(m->m.recipe().tool()).distinct().toList()) {
             boolean table=tool==Planner.Tool.TABLE;
             var at=table?site.table:site.cutter;
@@ -177,13 +184,15 @@ final class StationRun {
         change(Phase.EMPTY);
     }
     private void emptyOutput() {
-        f.status="检查合成站 3 号空盒";
+        f.status=f.ship.loaded()?"复核合成站 3 号续装盒":"检查合成站 3 号空盒";
         if (timedOut("3 号位未就绪，未投入原料")) return;
         if (f.betweenMenus() && !(f.level.getBlockState(site.box3.pos()).getBlock() instanceof ShulkerBoxBlock)) return;
         if (!open(new Node(site.box3,null),Mode.MACHINE)) return;
-        boolean empty=Slots.container(f.menu).stream().allMatch(ItemStack::isEmpty);
+        var contents=Slots.container(f.menu);
+        boolean valid=f.ship.loaded()?Slots.sameStacks(f.ship.manifest,contents):
+                contents.stream().allMatch(ItemStack::isEmpty);
         f.close();
-        if (!empty) {f.pause("合成站 3 号盒内已有物品，未投入原料");return;}
+        if (!valid) {f.pause("合成站 3 号盒内物品与装盒记录不符，未投入原料");return;}
         change(Phase.FEED);
     }
     private void feed() {
@@ -271,8 +280,10 @@ final class StationRun {
     }
     // A partial box remains open for this product across inventory-sized batches.
     void loaded() {
-        if (plan!=null && !plan.batches.isEmpty() && f.ready.isEmpty() &&
-                f.ship.roomFor(Catalog.stack(plan.item))>0) change(Phase.BATCH);
+        // Give an unfinished third box back to the order planner. The next
+        // stock trip, recipe or planning window can all add to the same box.
+        if (plan==null || plan.batches.isEmpty()) finish();
+        else if (f.ready.isEmpty() && f.ship.roomFor(Catalog.stack(plan.item))>0) change(Phase.BATCH);
         else f.stage=Stage.EJECT;
     }
     void ejected(ItemStack kind,List<ItemStack> manifest) {
@@ -327,10 +338,14 @@ final class StationRun {
         else finish();
     }
     private void finish() {
-        if (lanes.values().stream().anyMatch(l->l.units!=0) || !result.empty() || !draw.isEmpty())
+        // Already ejected boxes can stay in the output chest only while
+        // this same job owns a partial box and its original chest baseline.
+        boolean keep=f.ship.loaded();
+        if (lanes.values().stream().anyMatch(l->l.units!=0) || !draw.isEmpty() ||
+                !(keep?result.canPark():result.empty()))
             throw new IllegalStateException("合成站尚有已投原料或成品待核对");
         boolean crafted=plan!=null && plan.produced>0;
-        phase=null;plan=null;lanes.clear();f.stage=Stage.PLAN;
+        phase=keep?Phase.PARKED:null;plan=null;lanes.clear();f.stage=Stage.PLAN;
         if (crafted && !f.unreserved().isEmpty()) f.surplus.stash();
         f.checkpoint();
     }

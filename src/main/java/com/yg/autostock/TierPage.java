@@ -33,7 +33,7 @@ final class TierPage extends Page {
     }
     @Override void build() {
         int q=(w-123)/2;
-        label(12,35,"需求严格超过",SUB);label(50+q,35,"追加数量",SUB);
+        label(12,35,"需求严格超过",theme.sub);label(50+q,35,"追加数量",theme.sub);
         range(edits.size(),(b-127)/22);
         for (int i=page*rows;i<Math.min(total,(page+1)*rows);i++) {
             Edit e=edits.get(i);
@@ -44,10 +44,10 @@ final class TierPage extends Page {
             btn(2*q+53,t,32,e.out.text,()->{e.out=e.out.next();refresh();});
             btn(w-30,t,21,"×",()->{edits.remove(e);refresh();});
         }
-        label(11,b-77,w-18,"其余数量不追加 · 只取最高命中档 · 不可堆叠免追加",SUB);
+        label(11,b-77,w-18,"其余数量不追加 · 只取最高命中档 · 不可堆叠免追加",theme.sub);
         btn(9,b-62,88,Catalog.label(preview),()->show(new ItemPage(this,ItemPage.Kind.PICK)));
         input(102,b-62,78,demand,"预览数量",10,v->demand=v);
-        tile(9,b-38,w-18,30,TILE);
+        tile(9,b-38,w-18,30,theme.tile);
         pager(8,b);
         btn(101,b,57,"新增档",()->{edits.add(new Edit(new Tier(3,Unit.BOX,2,Unit.STACK)));page=(edits.size()-1)/rows;refresh();});
         btn(161,b,70,"恢复默认",()->{edits.clear();defaults().forEach(t->edits.add(new Edit(t)));refresh();});
@@ -57,8 +57,8 @@ final class TierPage extends Page {
     @Override void paint(GuiGraphicsExtractor g,int mx,int my) {
         try {
             var line=calculate(number(demand,true),Catalog.size(preview),tiers());
-            g.text(font,fit("命中 "+line.tier()+" · 每组 "+Catalog.size(preview),w-30),x+14,y+b-34,SUB);
-            g.text(font,fit("追加 "+line.extra()+" · 共备 "+line.target()+" 个",w-30),x+14,y+b-21,TEAL);
-        } catch (IllegalArgumentException e) {g.text(font,fit(e.getMessage(),w-29),x+14,y+b-27,RED);}
+            g.text(font,fit("命中 "+line.tier()+" · 每组 "+Catalog.size(preview),w-30),x+14,y+b-34,theme.sub);
+            g.text(font,fit("追加 "+line.extra()+" · 共备 "+line.target()+" 个",w-30),x+14,y+b-21,theme.accent);
+        } catch (IllegalArgumentException e) {g.text(font,fit(e.getMessage(),w-29),x+14,y+b-27,theme.red);}
     }
 }

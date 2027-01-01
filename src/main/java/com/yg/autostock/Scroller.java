@@ -3,7 +3,6 @@ package com.yg.autostock;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.MouseButtonEvent;
-import java.util.function.IntConsumer;
 
 /** Row-based scroll range shared by the item shelf and file list. */
 final class Scroller {
@@ -36,13 +35,13 @@ final class Scroller {
         if (grab<0) return false;
         grab=-1;return true;
     }
-    void paint(GuiGraphicsExtractor g) {
-        g.fill(x,y,x+7,y+h,0xff121518);
+    void paint(GuiGraphicsExtractor g,Theme theme) {
+        g.fill(x,y,x+7,y+h,theme.dark);
         int start=top();
-        g.fill(x+1,start,x+7,start+thumb,max==0?0xff465158:0xffaab4b8);
+        g.fill(x+1,start,x+7,start+thumb,theme.border);
         if (max>0) {
-            g.fill(x+1,start,x+6,start+thumb-1,grab<0?0xffe6e6e6:Page.TEAL);
-            for (int i=-2;i<=2;i+=2) g.fill(x+2,start+thumb/2+i,x+5,start+thumb/2+i+1,0xff75828a);
+            g.fill(x+1,start,x+6,start+thumb-1,grab<0?theme.sub:theme.accent);
+            for (int i=-2;i<=2;i+=2) g.fill(x+2,start+thumb/2+i,x+5,start+thumb/2+i+1,theme.dark);
         }
     }
 }

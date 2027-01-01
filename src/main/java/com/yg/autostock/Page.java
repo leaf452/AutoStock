@@ -10,8 +10,7 @@ import net.minecraft.world.item.ItemStack;
 
 /** Coordinates in pages are relative to the centred panel. */
 abstract class Page extends Screen {
-    static final int WHITE=0xfff5fbf8, TEAL=0xff70dfc3, SUB=0xffb5c6cf, GOLD=0xffffd58a, RED=0xffff9789;
-    static final int TILE=0xff1e323d, DARK=0xff0e1a23;
+    Theme theme;
     final Screen parent;
     final Data db;
     final Warehouse wh;
@@ -40,6 +39,7 @@ abstract class Page extends Screen {
     int maxHeight() {return 324;}
     int titleWidth() {return w-65;}
     @Override final protected void init() {
+        theme=Theme.current();
         w=Math.min(504,width-10);h=Math.min(maxHeight(),height-10);
         x=(width-w)/2;y=(height-h)/2;b=h-39;
         draws=new ArrayList<>();
@@ -83,14 +83,44 @@ abstract class Page extends Screen {
     }
     Button button(int a,int t,int wide,int high,String text,Act action) {
         String shortText=fit(text,wide-6);
-        Button btn=addRenderableWidget(Button.builder(Component.literal(shortText),v->safe(action))
-                .bounds(x+a,y+t,wide,high).build());
+        Button btn=addRenderableWidget(new PanelButton(x+a,y+t,wide,high,shortText,action));
         if (!shortText.equals(text)) btn.setTooltip(Tooltip.create(Component.literal(text)));
         return btn;
+    }
+    // Keep Button's input, focus, narration, tooltips and click sounds across MC versions.
+    private final class PanelButton extends Button {
+        PanelButton(int x,int y,int width,int height,String text,Act action) {
+            super(x,y,width,height,Component.literal(text),v->Page.this.safe(action),DEFAULT_NARRATION);
+        }
+        @Override protected void extractContents(GuiGraphicsExtractor g,int mx,int my,float pt) {
+            int left=getX(),top=getY(),width=getWidth(),height=getHeight();
+            boolean hot=active && isHoveredOrFocused();
+            String label=getMessage().getString();
+            int ink=theme.text;
+            if (label.length()>=2 && label.charAt(0)=='§') {
+                ink=switch (label.charAt(1)) {
+                    case 'a' -> theme.success;
+                    case 'b' -> theme.accent;
+                    case '6','e' -> theme.gold;
+                    default -> ink;
+                };
+                label=label.substring(2);
+            }
+            int face=!active?theme.dark:hot?theme.hover:ink==theme.accent?theme.selected:theme.button;
+            g.fill(left,top,left+width,top+height,face);
+            g.outline(left,top,width,height,!active?theme.tile:hot?theme.accent:theme.border);
+            if (active) {
+                g.fill(left+1,top+1,left+width-1,top+2,hot?0x34ffffff:0x18ffffff);
+                g.fill(left+1,top+height-2,left+width-1,top+height-1,0x44000000);
+            }
+            g.centeredText(font,label,left+width/2,top+(height-8)/2,active?ink:theme.sub);
+        }
     }
     Button btn(int a,int t,int wide,String text,Act action) {return button(a,t,wide,19,text,action);}
     EditBox input(int a,int t,int wide,String value,String placeholder,int limit,Consumer<String> listener) {
         EditBox field=addRenderableWidget(new EditBox(font,x+a,y+t,wide,18,Component.literal(placeholder)));
+        field.setTextColor(theme.text);
+        field.setTextColorUneditable(theme.sub);
         field.setHint(Component.literal(placeholder));field.setMaxLength(limit);field.setValue(value);
         field.setResponder(listener);return field;
     }
@@ -136,7 +166,7 @@ abstract class Page extends Screen {
     }
     void pager(int a,int t) {
         button(a,t,19,18,"‹",()->turn(-1)).active=page>0;
-        label(a+22,t+5,44,(page+1)+"/"+pages(),SUB);
+        label(a+22,t+5,44,(page+1)+"/"+pages(),theme.sub);
         button(a+68,t,19,18,"›",()->turn(1)).active=page<pages()-1;
     }
     void turn(int by) {page=Math.clamp(page+by,0,pages()-1);refresh();}
@@ -146,14 +176,22 @@ abstract class Page extends Screen {
     }
     @Override public void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float pt) {
         g.fill(x-2,y-2,x+w+2,y+h+2,0xb0000000);
-        g.fill(x,y,x+w,y+h,0xfc101d27);g.outline(x,y,w,h,0xff41606a);
-        g.fill(x+1,y+1,x+w-1,y+27,0xff1c3541);
-        g.fill(x+1,y+1,x+4,y+27,TEAL);
-        g.text(font,fit(title.getString(),titleWidth()),x+10,y+9,WHITE);
+        g.fill(x,y,x+w,y+h,theme.panel);g.outline(x,y,w,h,theme.border);
+        g.fill(x+1,y+1,x+w-1,y+27,theme.header);
+        String heading=fit(title.getString(),titleWidth());
+        // Centre the scene on the panel, shifting it only to clear the title and buttons.
+        int left=10+font.width(heading)+6,right=10+titleWidth();
+        int banner=Math.min(160,right-left);
+        if (banner>=48) {
+            int start=Math.clamp((w-banner)/2,left,right-banner);
+            theme.landscape(g,x+start,y+1,banner,26,true);
+        }
+        g.fill(x+1,y+1,x+4,y+27,theme.accent);
+        g.text(font,heading,x+10,y+9,theme.text);
         for (var draw:draws) draw.draw(g,mx,my);
         paint(g,mx,my);
         var msg=warning.isEmpty()?hint:warning;
-        g.text(font,fit(msg,w-18),x+9,y+h-14,warning.isEmpty()?SUB:RED);
+        g.text(font,fit(msg,w-18),x+9,y+h-14,warning.isEmpty()?theme.sub:theme.red);
         if (over(mx,my,4,h-17,w-8,16) && font.width(msg)>w-18) tip(g,mx,my,msg);
         super.extractRenderState(g,mx,my,pt);
     }
